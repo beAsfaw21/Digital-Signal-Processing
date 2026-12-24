@@ -284,10 +284,8 @@ export const SignalChart: React.FC<SignalChartProps> = ({
     };
   }, [hoverX, series, bounds.xMin, bounds.xMax, plotW]);
 
-  const clipId = useMemo(
-    () => `clip-${title.replace(/[^a-zA-Z0-9]/g, '').slice(0, 16)}-${height}`,
-    [title, height]
-  );
+  const reactId = React.useId();
+  const clipId = `clip-${reactId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
 
   return (
     <div

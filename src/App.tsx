@@ -1,96 +1,86 @@
-/**
- * @license
- * SPDX-License-Identifier: Apache-2.0
- */
-
 import React, { useEffect, useState } from 'react';
-import { Menu, Moon, Sun, X } from 'lucide-react';
-import { AudioLabProvider } from './context/AudioLabContext';
-import { AudioWorkbench, type LabNavTarget } from './labs/AudioWorkbench';
-import { GenerationLab } from './labs/GenerationLab';
-import { DistributionsLab } from './labs/DistributionsLab';
-import { CorrelationLab } from './labs/CorrelationLab';
-import { PsdLab } from './labs/PsdLab';
-import { RealWorldAudioLab } from './labs/RealWorldAudioLab';
-import { ResultsAnalysisLab } from './labs/ResultsAnalysisLab';
+import { Download, Menu, Moon, Sun, X } from 'lucide-react';
 import { SIGNAL_COLOR_LEGEND } from './components/signalColors';
+import { COLAB_NOTEBOOK_FILENAME, COLAB_NOTEBOOK_URL } from './dsp/colabSnippets';
+import { CourseExp1Generation } from './labs/CourseExp1Generation';
+import { CourseExp2Distributions } from './labs/CourseExp2Distributions';
+import { CourseExp3Autocorrelation } from './labs/CourseExp3Autocorrelation';
+import { CourseExp4Psd } from './labs/CourseExp4Psd';
+import { CourseExp5Radar } from './labs/CourseExp5Radar';
+import { CourseReportLab } from './labs/CourseReportLab';
 
-const NAV_ITEMS: { id: LabNavTarget; label: string; fullTitle: string }[] = [
-  { id: 'workbench', label: 'Workbench', fullTitle: 'Audio Workbench' },
-  { id: 'exp1', label: 'Exp 1', fullTitle: 'Exp 1 — Random Signal Generation' },
-  { id: 'exp2', label: 'Exp 2', fullTitle: 'Exp 2 — Distributions & Statistics' },
-  { id: 'exp3', label: 'Exp 3', fullTitle: 'Exp 3 — Autocorrelation & Delay' },
-  { id: 'exp4', label: 'Exp 4', fullTitle: 'Exp 4 — Power Spectral Density' },
-  { id: 'exp5', label: 'Exp 5', fullTitle: 'Exp 5 — Real-World Audio Lab' },
-  { id: 'results', label: 'Results', fullTitle: 'Results & Analysis Report' },
+type LabId = 'exp1' | 'exp2' | 'exp3' | 'exp4' | 'exp5' | 'report';
+
+const NAV_ITEMS: { id: LabId; label: string; title: string }[] = [
+  { id: 'exp1', label: 'Exp 1', title: 'Random-Signal Generation' },
+  { id: 'exp2', label: 'Exp 2', title: 'Probability Distributions & Statistics' },
+  { id: 'exp3', label: 'Exp 3', title: 'Autocorrelation Analysis' },
+  { id: 'exp4', label: 'Exp 4', title: 'Power Spectral Density (Welch)' },
+  { id: 'exp5', label: 'Exp 5', title: 'Radar Target Detection' },
+  { id: 'report', label: 'Report', title: 'Mapping, Report & Colab Download' },
 ];
 
-function getInitialTheme(): 'light' | 'dark' {
-  try {
-    const saved = localStorage.getItem('dsp_lab_theme');
-    if (saved === 'dark' || saved === 'light') return saved;
-  } catch {
-    // ignore storage access issues
-  }
-  return 'light';
-}
-
-function LabShell() {
-  const [activeLab, setActiveLab] = useState<LabNavTarget>('workbench');
-  const [theme, setTheme] = useState<'light' | 'dark'>(getInitialTheme);
+export function App() {
+  const [activeLab, setActiveLab] = useState<LabId>('exp1');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [dark, setDark] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem('dsp-group9-theme');
+      return saved === 'dark';
+    } catch {
+      return false;
+    }
+  });
 
   useEffect(() => {
     const root = document.documentElement;
-    if (theme === 'dark') {
+    if (dark) {
       root.classList.add('dark');
     } else {
       root.classList.remove('dark');
     }
     try {
-      localStorage.setItem('dsp_lab_theme', theme);
+      window.localStorage.setItem('dsp-group9-theme', dark ? 'dark' : 'light');
     } catch {
-      // ignore
+      // ignore storage errors
     }
-  }, [theme]);
+  }, [dark]);
 
-  const handleSelectLab = (lab: LabNavTarget) => {
-    setActiveLab(lab);
+  const handleSelectLab = (id: LabId) => {
+    setActiveLab(id);
     setMobileMenuOpen(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-slate-50 dark:bg-[#0B1120] text-slate-900 dark:text-slate-100 transition-colors">
-      {/* Three-Zone Top Bar */}
-      <header className="sticky top-0 z-30 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-[#0F172A]/95 backdrop-blur-sm print:hidden">
-        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-6">
-          {/* Zone 1: Single-line wordmark */}
+    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900 dark:bg-[#0B1120] dark:text-slate-100">
+      {/* Single-row, 3-zone sticky header (56px tall) */}
+      <header className="sticky top-0 z-30 h-14 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-[#0B1120]/95 backdrop-blur-sm print:hidden">
+        <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-4 md:gap-8">
+          {/* Zone 1: Brand wordmark */}
           <button
             type="button"
-            onClick={() => handleSelectLab('workbench')}
-            className="text-base font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0 cursor-pointer"
+            onClick={() => handleSelectLab('exp1')}
+            className="text-sm font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0 cursor-pointer"
           >
-            DSP LAB
+            DSP Group 9
           </button>
 
-          {/* Zone 2: Concise single-line navigation links */}
-          <nav
-            aria-label="Primary lab navigation"
-            className="hidden lg:flex items-center gap-5 text-[13px] font-medium"
-          >
+          {/* Zone 2: Primary navigation (desktop) */}
+          <nav aria-label="Experiments" className="hidden md:flex items-center gap-1">
             {NAV_ITEMS.map((item) => {
               const active = activeLab === item.id;
               return (
                 <button
                   key={item.id}
                   type="button"
-                  title={item.fullTitle}
                   onClick={() => handleSelectLab(item.id)}
-                  className={`py-1 whitespace-nowrap shrink-0 transition-colors border-b-2 cursor-pointer ${
+                  title={item.title}
+                  aria-current={active ? 'page' : undefined}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     active
-                      ? 'border-sky-600 dark:border-sky-400 text-slate-900 dark:text-white'
-                      : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                      ? 'bg-slate-900 text-white dark:bg-sky-500 dark:text-slate-950'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
                   {item.label}
@@ -99,25 +89,25 @@ function LabShell() {
             })}
           </nav>
 
-          {/* Zone 3: Theme Toggle + mobile menu trigger */}
+          {/* Zone 3: Right actions */}
           <div className="flex items-center gap-2 shrink-0">
+            <a
+              href={COLAB_NOTEBOOK_URL}
+              download={COLAB_NOTEBOOK_FILENAME}
+              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Download className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" aria-hidden="true" />
+              Colab .ipynb
+            </a>
+
             <button
               type="button"
-              onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-              aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-              className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              onClick={() => setDark((d) => !d)}
+              aria-label={dark ? 'Switch to light mode' : 'Switch to dark mode'}
+              title={dark ? 'Light mode' : 'Dark mode'}
+              className="inline-flex items-center justify-center w-8 h-8 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
             >
-              {theme === 'dark' ? (
-                <>
-                  <Sun className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span className="hidden sm:inline">Light</span>
-                </>
-              ) : (
-                <>
-                  <Moon className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span className="hidden sm:inline">Dark</span>
-                </>
-              )}
+              {dark ? <Sun className="w-4 h-4" aria-hidden="true" /> : <Moon className="w-4 h-4" aria-hidden="true" />}
             </button>
 
             <button
@@ -125,23 +115,16 @@ function LabShell() {
               onClick={() => setMobileMenuOpen((o) => !o)}
               aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
               aria-expanded={mobileMenuOpen}
-              className="lg:hidden inline-flex items-center justify-center p-2 rounded-md border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
+              className="md:hidden inline-flex items-center justify-center w-8 h-8 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 cursor-pointer shrink-0"
             >
-              {mobileMenuOpen ? (
-                <X className="w-4 h-4" aria-hidden="true" />
-              ) : (
-                <Menu className="w-4 h-4" aria-hidden="true" />
-              )}
+              {mobileMenuOpen ? <X className="w-4 h-4" aria-hidden="true" /> : <Menu className="w-4 h-4" aria-hidden="true" />}
             </button>
           </div>
         </div>
 
-        {/* Mobile / Tablet Nav Drawer */}
+        {/* Mobile Dropdown Drawer */}
         {mobileMenuOpen && (
-          <nav
-            aria-label="Mobile lab navigation"
-            className="lg:hidden border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] px-4 py-2 grid grid-cols-2 sm:grid-cols-4 gap-1.5"
-          >
+          <div className="md:hidden border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1120] px-4 py-3 space-y-1 shadow-md">
             {NAV_ITEMS.map((item) => {
               const active = activeLab === item.id;
               return (
@@ -149,37 +132,66 @@ function LabShell() {
                   key={item.id}
                   type="button"
                   onClick={() => handleSelectLab(item.id)}
-                  className={`text-left px-3 py-2 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`w-full flex items-center justify-between px-3 py-2 text-xs font-semibold rounded-md text-left cursor-pointer ${
                     active
-                      ? 'bg-sky-50 dark:bg-sky-950/50 text-sky-800 dark:text-sky-300'
-                      : 'text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                      ? 'bg-slate-900 text-white dark:bg-sky-500 dark:text-slate-950'
+                      : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
                   }`}
                 >
-                  {item.label}
+                  <span>{item.label}</span>
+                  <span className="font-normal opacity-80">{item.title}</span>
                 </button>
               );
             })}
-          </nav>
+            <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
+              <a
+                href={COLAB_NOTEBOOK_URL}
+                download={COLAB_NOTEBOOK_FILENAME}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100"
+              >
+                <Download className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" aria-hidden="true" />
+                Download Colab Notebook (.ipynb)
+              </a>
+            </div>
+          </div>
         )}
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-6">
-        {activeLab === 'workbench' && <AudioWorkbench onNavigate={handleSelectLab} />}
-        {activeLab === 'exp1' && <GenerationLab />}
-        {activeLab === 'exp2' && <DistributionsLab />}
-        {activeLab === 'exp3' && <CorrelationLab />}
-        {activeLab === 'exp4' && <PsdLab />}
-        {activeLab === 'exp5' && <RealWorldAudioLab />}
-        {activeLab === 'results' && <ResultsAnalysisLab onNavigate={handleSelectLab} />}
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 space-y-6 min-w-0">
+        {/* Compact lab orientation row */}
+        {activeLab === 'exp1' && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] px-4 py-3">
+            <div className="min-w-0">
+              <h1 className="text-sm font-semibold text-slate-900 dark:text-white">
+                Chapter 9: Discrete-Time Random Signals &amp; Radar Target Detection
+              </h1>
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                Interactive companion to the Group 9 project guideline and teaching notes · Seed = 9
+                for reproducibility.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => handleSelectLab('exp5')}
+              className="inline-flex items-center px-3 py-1.5 text-xs font-semibold rounded-md border border-purple-200 dark:border-purple-900/70 bg-purple-50 dark:bg-purple-950/40 text-purple-800 dark:text-purple-300 hover:bg-purple-100 dark:hover:bg-purple-900/50 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              Jump to Exp 5: Radar Detection
+            </button>
+          </div>
+        )}
+
+        {activeLab === 'exp1' && <CourseExp1Generation />}
+        {activeLab === 'exp2' && <CourseExp2Distributions />}
+        {activeLab === 'exp3' && <CourseExp3Autocorrelation />}
+        {activeLab === 'exp4' && <CourseExp4Psd />}
+        {activeLab === 'exp5' && <CourseExp5Radar />}
+        {activeLab === 'report' && <CourseReportLab />}
       </main>
 
-      {/* Quiet Privacy & Signal Color Legend Footer */}
-      <footer className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] print:hidden">
-        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400">
-          <div>
-            DSP LAB — Random Signals &amp; Audio Processing · Uploaded audio is processed locally in your browser.
-          </div>
+      {/* Quiet footer with required 4-color legend */}
+      <footer className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1120] py-4 px-4 sm:px-6 print:hidden">
+        <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
             {SIGNAL_COLOR_LEGEND.map((item) => (
               <span key={item.key} className="inline-flex items-center gap-1.5 whitespace-nowrap">
@@ -187,20 +199,23 @@ function LabShell() {
                   className="inline-block w-2.5 h-2.5 rounded-full"
                   style={{ backgroundColor: item.color }}
                 />
-                {item.label}
+                <span>{item.label}</span>
               </span>
             ))}
           </div>
+
+          <a
+            href={COLAB_NOTEBOOK_URL}
+            download={COLAB_NOTEBOOK_FILENAME}
+            className="inline-flex items-center gap-1.5 font-medium text-sky-700 dark:text-sky-400 hover:underline whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" aria-hidden="true" />
+            {COLAB_NOTEBOOK_FILENAME}
+          </a>
         </div>
       </footer>
     </div>
   );
 }
 
-export default function App() {
-  return (
-    <AudioLabProvider>
-      <LabShell />
-    </AudioLabProvider>
-  );
-}
+export default App;

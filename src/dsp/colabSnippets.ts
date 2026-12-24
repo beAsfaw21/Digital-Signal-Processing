@@ -1,182 +1,208 @@
 /**
- * Dynamic Google Colab Python (NumPy, SciPy, Matplotlib) code generators
- * synchronized with the current interactive simulator parameters.
+ * Google Colab Python code snippets for Group 9 — Chapter 9:
+ * Discrete-Time Random Signals & Radar Target Detection.
+ *
+ * Strictly aligned with the starter notebook (`np.random.seed(9)`,
+ * numpy / scipy.signal / matplotlib).
  */
 
-export function buildColabInv1(p: {
-  n: number;
-  gaussMean: number;
-  gaussVar: number;
-  uLow: number;
-  uHigh: number;
-  seed1: number;
-  seed2: number;
-}): string {
-  const std = Math.sqrt(Math.max(0, p.gaussVar)).toFixed(3);
-  return `import numpy as np
+export const COLAB_NOTEBOOK_URL = '/DSP_Group9_Random_Signals_Radar_Complete.ipynb';
+export const COLAB_NOTEBOOK_FILENAME = 'DSP_Group9_Random_Signals_Radar_Complete.ipynb';
+
+export const EXP1_COLAB_CODE = `import numpy as np
 import matplotlib.pyplot as plt
 
-N = ${p.n}
-rng1 = np.random.default_rng(${p.seed1})
-rng2 = np.random.default_rng(${p.seed2})
+np.random.seed(9)
+N = 1000
+mu_g, var_g = 2.0, 2.25
+std_g = np.sqrt(var_g)
+a_u, b_u = -2.0, 2.0
 
-x_gauss_1 = rng1.normal(loc=${p.gaussMean.toFixed(2)}, scale=${std}, size=N)
-x_gauss_2 = rng2.normal(loc=${p.gaussMean.toFixed(2)}, scale=${std}, size=N)
-x_unif = rng1.uniform(low=${p.uLow.toFixed(2)}, high=${p.uHigh.toFixed(2)}, size=N)
+# Two independent realizations from the same distributions
+g1 = np.random.normal(mu_g, std_g, N)
+g2 = np.random.normal(mu_g, std_g, N)
+u1 = np.random.uniform(a_u, b_u, N)
+u2 = np.random.uniform(a_u, b_u, N)
 
-fig, axes = plt.subplots(3, 1, figsize=(10, 7), sharex=True)
-axes[0].plot(x_gauss_1); axes[0].set_title(f"Gaussian Realization 1 (seed=${p.seed1})")
-axes[1].plot(x_gauss_2, color="tab:red"); axes[1].set_title(f"Gaussian Realization 2 (seed=${p.seed2})")
-axes[2].plot(x_unif, color="tab:green"); axes[2].set_title("Uniform Random Signal")
-for ax in axes: ax.grid(True, alpha=0.3); ax.set_ylabel("Amplitude")
-axes[2].set_xlabel("Sample index n")
+# Independent zero-mean white Gaussian noise sequence
+white_noise = np.random.normal(0.0, 1.0, N)
+
+n_show = np.arange(200)
+fig, axes = plt.subplots(2, 1, figsize=(10, 5.5), sharex=True)
+axes[0].plot(n_show, g1[:200], color="#2563EB", label="Gaussian Realization 1")
+axes[0].plot(n_show, g2[:200], color="#EA580C", alpha=0.85, label="Gaussian Realization 2")
+axes[0].set_ylabel("Amplitude")
+axes[0].set_title(f"Gaussian Random Signals (mean={mu_g}, var={var_g})")
+axes[0].legend(); axes[0].grid(True, alpha=0.3)
+
+axes[1].plot(n_show, u1[:200], color="#2563EB", label="Uniform Realization 1")
+axes[1].plot(n_show, u2[:200], color="#EA580C", alpha=0.85, label="Uniform Realization 2")
+axes[1].set_xlabel("Sample index n"); axes[1].set_ylabel("Amplitude")
+axes[1].set_title(f"Uniform Random Signals [{a_u}, {b_u}]")
+axes[1].legend(); axes[1].grid(True, alpha=0.3)
 plt.tight_layout(); plt.show()`;
-}
 
-export function buildColabInv2(p: {
-  n: number;
-  gaussMean: number;
-  gaussVar: number;
-  uLow: number;
-  uHigh: number;
-  seed: number;
-}): string {
-  const std = Math.sqrt(Math.max(0, p.gaussVar)).toFixed(3);
-  return `import numpy as np
-from scipy.stats import norm, uniform
+export const EXP2_COLAB_CODE = `import numpy as np
 import matplotlib.pyplot as plt
 
-N = ${p.n}
-rng = np.random.default_rng(${p.seed})
-x_g = rng.normal(${p.gaussMean.toFixed(2)}, ${std}, N)
-x_u = rng.uniform(${p.uLow.toFixed(2)}, ${p.uHigh.toFixed(2)}, N)
+np.random.seed(9)
+mu_g, var_g = 2.0, 2.25
+std_g = np.sqrt(var_g)
+a_u, b_u = -2.0, 2.0
+theo_mean_u = 0.5 * (a_u + b_u)
+theo_var_u = ((b_u - a_u) ** 2) / 12.0
 
-print(f"Gaussian: sample mean={np.mean(x_g):.4f} (theo=${p.gaussMean.toFixed(2)}), "
-      f"unbiased var={np.var(x_g, ddof=1):.4f} (theo=${p.gaussVar.toFixed(2)})")
-theo_u_mean = 0.5 * (${p.uLow.toFixed(2)} + ${p.uHigh.toFixed(2)})
-theo_u_var = (${p.uHigh.toFixed(2)} - ${p.uLow.toFixed(2)})**2 / 12
-print(f"Uniform : sample mean={np.mean(x_u):.4f} (theo={theo_u_mean:.4f}), "
-      f"unbiased var={np.var(x_u, ddof=1):.4f} (theo={theo_u_var:.4f})")
+for N in [100, 1000, 10000]:
+    g = np.random.normal(mu_g, std_g, N)
+    u = np.random.uniform(a_u, b_u, N)
+    print(
+        f"N={N:5d} | Gauss mean={np.mean(g):.4f} (theo {mu_g:.2f}), "
+        f"var={np.var(g, ddof=1):.4f} (theo {var_g:.2f}) | "
+        f"Unif mean={np.mean(u):.4f} (theo {theo_mean_u:.2f}), "
+        f"var={np.var(u, ddof=1):.4f} (theo {theo_var_u:.4f})"
+    )
 
-fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11, 4))
-ax1.hist(x_g, bins=30, density=True, alpha=0.65, label="Sample histogram")
-xg = np.linspace(x_g.min(), x_g.max(), 200)
-ax1.plot(xg, norm.pdf(xg, ${p.gaussMean.toFixed(2)}, ${std}), 'r-', lw=2, label="Gaussian PDF")
-ax1.set_title(f"Gaussian Distribution (N={N})"); ax1.legend(); ax1.grid(True, alpha=0.3)
+# Normalized histograms with theoretical PDFs for N = 10000
+x_g = np.linspace(mu_g - 4*std_g, mu_g + 4*std_g, 400)
+pdf_g = (1 / np.sqrt(2*np.pi*var_g)) * np.exp(-((x_g - mu_g)**2) / (2*var_g))
 
-ax2.hist(x_u, bins=30, density=True, alpha=0.65, label="Sample histogram")
-xu = np.linspace(${p.uLow.toFixed(2)} - 0.5, ${p.uHigh.toFixed(2)} + 0.5, 200)
-ax2.plot(xu, uniform.pdf(xu, ${p.uLow.toFixed(2)}, ${(p.uHigh - p.uLow).toFixed(2)}), 'r-', lw=2, label="Uniform PDF")
-ax2.set_title(f"Uniform Distribution (N={N})"); ax2.legend(); ax2.grid(True, alpha=0.3)
+x_u = np.linspace(a_u - 1.0, b_u + 1.0, 400)
+pdf_u = np.where((x_u >= a_u) & (x_u <= b_u), 1.0 / (b_u - a_u), 0.0)
+
+fig, axes = plt.subplots(1, 2, figsize=(11, 4))
+axes[0].hist(g, bins=30, density=True, color="#2563EB", alpha=0.6, label="Empirical histogram")
+axes[0].plot(x_g, pdf_g, color="#DC2626", lw=2, label="Theoretical Gaussian PDF")
+axes[0].set_title("Gaussian PDF vs Histogram (N=10,000)")
+axes[0].set_xlabel("Value x"); axes[0].set_ylabel("Density")
+axes[0].legend(); axes[0].grid(True, alpha=0.3)
+
+axes[1].hist(u, bins=30, density=True, color="#EA580C", alpha=0.6, label="Empirical histogram")
+axes[1].plot(x_u, pdf_u, color="#DC2626", lw=2, label="Theoretical Uniform PDF")
+axes[1].set_title("Uniform PDF vs Histogram (N=10,000)")
+axes[1].set_xlabel("Value x"); axes[1].set_ylabel("Density")
+axes[1].legend(); axes[1].grid(True, alpha=0.3)
 plt.tight_layout(); plt.show()`;
-}
 
-export function buildColabInv3(p: {
-  n: number;
-  a: number;
-  variance: number;
-  maxLag: number;
-  seed: number;
-}): string {
-  return `import numpy as np
-from scipy.signal import lfilter
+export const EXP3_COLAB_CODE = `import numpy as np
 import matplotlib.pyplot as plt
 
-N, a, var_w, max_lag = ${p.n}, ${p.a.toFixed(2)}, ${p.variance.toFixed(2)}, ${p.maxLag}
-rng = np.random.default_rng(${p.seed})
-w = rng.normal(0, np.sqrt(var_w), N)
-x = lfilter([1.0], [1.0, -a], w)  # x[n] = a * x[n-1] + w[n]
+def generate_ar1(n, a, noise_var=1.0, burn_in=500, seed=9):
+    rng = np.random.default_rng(seed)
+    w = rng.normal(0.0, np.sqrt(noise_var), n + burn_in)
+    x = np.zeros(n + burn_in)
+    for i in range(1, n + burn_in):
+        x[i] = a * x[i - 1] + w[i]
+    return x[burn_in:]  # Discard initial transient
 
-def autocorr_biased(sig, K):
-    lags = np.arange(-K, K + 1)
-    r = np.array([np.sum(sig[abs(k):] * sig[:len(sig)-abs(k)]) / len(sig) for k in lags])
-    return lags, r
+def biased_autocorr(x, max_lag=50):
+    x0 = x - np.mean(x)
+    n = len(x0)
+    full = np.correlate(x0, x0, mode="full") / n  # Biased estimator (1/N)
+    center = n - 1
+    lags = np.arange(0, max_lag + 1)
+    r = full[center : center + max_lag + 1]
+    rho = r / r[0] if r[0] != 0 else np.zeros_like(r)
+    return lags, r, rho
 
-lags, r_white = autocorr_biased(w, max_lag)
-_, r_ar1 = autocorr_biased(x, max_lag)
-r_theo = (var_w / (1 - a**2)) * (a ** np.abs(lags))
+N = 12000
+max_lag = 40
+a_values = [0.0, 0.5, 0.9]
+colors = {0.0: "#2563EB", 0.5: "#0F766E", 0.9: "#7C3AED"}
 
-plt.figure(figsize=(9, 4))
-plt.stem(lags, r_ar1, label=f"AR(1) a={a}")
-plt.plot(lags, r_theo, 'r--', label="Theoretical Rxx[k]")
-plt.stem(lags, r_white, linefmt='C7:', markerfmt='C7x', label="White noise")
-plt.xlabel("Lag k (samples)"); plt.ylabel("Rxx[k] (biased)")
-plt.title("Autocorrelation Comparison"); plt.legend(); plt.grid(True, alpha=0.3)
-plt.show()`;
-}
+plt.figure(figsize=(10, 4.5))
+for a in a_values:
+    x = generate_ar1(N, a, noise_var=1.0, burn_in=500, seed=9)
+    lags, r, rho = biased_autocorr(x, max_lag)
+    label = "White noise (a = 0.0)" if a == 0.0 else f"AR(1) (a = {a})"
+    plt.plot(lags, rho, marker="o", ms=3, color=colors[a], label=label)
+    print(f"a={a:.1f} | R_hat[0]={r[0]:.4f}, rho[0]={rho[0]:.4f}, rho[1]={rho[1]:.4f}, rho[5]={rho[5]:.4f}")
 
-export function buildColabInv4(p: {
-  fs: number;
-  n: number;
-  a: number;
-  variance: number;
-  segLen: number;
-  overlapPct: number;
-  seed: number;
-}): string {
-  const noverlap = Math.floor(p.segLen * (p.overlapPct / 100));
-  return `import numpy as np
-from scipy.signal import lfilter, welch
+plt.axhline(0, color="gray", lw=0.8)
+plt.xlabel("Lag k (samples)")
+plt.ylabel("Normalized autocorrelation rho_X[k]")
+plt.title("Biased/Normalized Autocorrelation: White Noise vs AR(1)")
+plt.legend(); plt.grid(True, alpha=0.3); plt.tight_layout(); plt.show()`;
+
+export const EXP4_COLAB_CODE = `import numpy as np
+import matplotlib.pyplot as plt
+from scipy import signal
+
+fs = 1000.0
+N = 12000
+nperseg = 1024
+noverlap = nperseg // 2
+a_values = [0.0, 0.5, 0.9]
+colors = {0.0: "#2563EB", 0.5: "#0F766E", 0.9: "#7C3AED"}
+
+plt.figure(figsize=(10, 4.5))
+for a in a_values:
+    rng = np.random.default_rng(9)
+    w = rng.normal(0.0, 1.0, N + 500)
+    x = np.zeros(N + 500)
+    for i in range(1, N + 500):
+        x[i] = a * x[i - 1] + w[i]
+    x = x[500:]
+    f, Pxx = signal.welch(
+        x, fs=fs, window="hann", nperseg=nperseg,
+        noverlap=noverlap, detrend="constant", scaling="density"
+    )
+    label = "White noise (a = 0.0)" if a == 0.0 else f"AR(1) (a = {a})"
+    plt.semilogy(f, Pxx, color=colors[a], label=label)
+
+plt.xlabel("Frequency (Hz)")
+plt.ylabel("PSD (V^2 / Hz)")
+plt.title(f"Welch PSD Estimate (fs={fs:.0f} Hz, nperseg={nperseg}, overlap={noverlap}, Hann)")
+plt.legend(); plt.grid(True, alpha=0.3); plt.tight_layout(); plt.show()`;
+
+export const EXP5_COLAB_CODE = `import numpy as np
 import matplotlib.pyplot as plt
 
-fs, N, a, var_w = ${p.fs}, ${p.n}, ${p.a.toFixed(2)}, ${p.variance.toFixed(2)}
-rng = np.random.default_rng(${p.seed})
-w = rng.normal(0, np.sqrt(var_w), N)
-x = lfilter([1.0], [1.0, -a], w)
+c = 3e8          # Speed of light (m/s)
+fs = 10e6        # Sampling frequency (10 MHz -> 15 m/sample)
+N = 1000         # Observation window length
+pulse_len = 40   # Simple Hann-windowed sinusoidal pulse
+noise_var = 0.25 # Additive white Gaussian noise variance
+rng = np.random.default_rng(9)
 
-f, Pxx_w = welch(w, fs=fs, window='hann', nperseg=${p.segLen}, noverlap=${noverlap})
-_, Pxx_x = welch(x, fs=fs, window='hann', nperseg=${p.segLen}, noverlap=${noverlap})
+# 1. Transmitted pulse x[n]
+u = np.linspace(0, 1, pulse_len)
+env = 0.5 * (1 - np.cos(2 * np.pi * u))
+tx = np.zeros(N)
+tx[:pulse_len] = env * np.sin(2 * np.pi * 6 * u)
 
-omega = 2 * np.pi * f / fs
-S_theo = (2 * var_w / fs) / (1 + a**2 - 2 * a * np.cos(omega))
+# 2. Target echo model: y[n] = A1*x[n-n1] + A2*x[n-n2] + w[n]
+targets = [(3000.0, 0.85), (6750.0, 0.65)]
+reflected = np.zeros(N)
+for dist_m, amp in targets:
+    n0 = int(round((2 * dist_m / c) * fs))
+    reflected[n0:] += amp * tx[: N - n0]
 
-plt.figure(figsize=(9, 4))
-plt.plot(f, Pxx_w, color='gray', alpha=0.7, label='White noise (Welch)')
-plt.plot(f, Pxx_x, label=f'AR(1) a={a} (Welch)')
-plt.plot(f, S_theo, 'r--', label='Theoretical Wiener-Khinchin')
-plt.xlabel("Frequency (Hz)"); plt.ylabel("PSD (V^2/Hz)")
-plt.title("Power Spectral Density (Welch Method)"); plt.legend(); plt.grid(True, alpha=0.3)
-plt.show()`;
-}
+noise = rng.normal(0.0, np.sqrt(noise_var), N)
+rx = reflected + noise
 
-export function buildColabInv5(p: {
-  fs: number;
-  n: number;
-  freqHz: number;
-  amplitude: number;
-  dist: 'gaussian' | 'uniform';
-  noiseVar: number;
-  filterType: string;
-  cutoffHz: number;
-  order: number;
-  seed: number;
-}): string {
-  const noiseLine =
-    p.dist === 'uniform'
-      ? `half = np.sqrt(3 * ${p.noiseVar.toFixed(2)}); w = rng.uniform(-half, half, N)`
-      : `w = rng.normal(0, np.sqrt(${p.noiseVar.toFixed(2)}), N)`;
-  const filterBlock =
-    p.filterType === 'butterworth'
-      ? `b, a_f = butter(2, ${p.cutoffHz} / (fs / 2), btype='low')`
-      : p.filterType === 'moving-average'
-        ? `M = max(2, ${Math.round(p.order / 3)}); b, a_f = np.ones(M)/M, [1.0]`
-        : `b, a_f = firwin(${p.order} + 1, ${p.cutoffHz}, fs=fs), [1.0]`;
+# 3. Cross-correlation R_xy[k] (non-negative lags)
+full_cc = np.correlate(rx, tx, mode="full") / N
+lags = np.arange(0, N - pulse_len + 1)
+r_xy = full_cc[N - 1 : N - 1 + len(lags)]
 
-  return `import numpy as np
-from scipy.signal import butter, firwin, filtfilt, welch
+est_lag = int(np.argmax(r_xy))
+est_tau = est_lag / fs
+est_dist = c * est_tau / 2
+snr_db = 10 * np.log10(np.mean(reflected**2) / np.mean(noise**2))
 
-fs, N = ${p.fs}, ${p.n}
-t = np.arange(N) / fs
-s = ${p.amplitude.toFixed(2)} * np.sin(2 * np.pi * ${p.freqHz} * t)
-rng = np.random.default_rng(${p.seed})
-${noiseLine}
-r = s + w
+print(f"Peak lag = {est_lag} samples, tau = {est_tau*1e6:.2f} us")
+print(f"Estimated range (Target 1) = {est_dist:.1f} m | SNR = {snr_db:.2f} dB")
 
-${filterBlock}
-y = filtfilt(b, a_f, r)
+fig, axes = plt.subplots(3, 1, figsize=(10, 7))
+axes[0].plot(tx, color="#2563EB", label="Transmitted x[n]")
+axes[0].set_ylabel("Amplitude"); axes[0].legend(); axes[0].grid(True, alpha=0.3)
 
-snr_in = 10 * np.log10(np.mean(s**2) / np.mean(w**2))
-snr_out = 10 * np.log10(np.mean(s**2) / np.mean((y - s)**2))
-print(f"Noise mean={np.mean(w):.4f}, unbiased var={np.var(w, ddof=1):.4f}")
-print(f"SNR before={snr_in:.2f} dB, after={snr_out:.2f} dB, gain={snr_out-snr_in:+.2f} dB")`;
-}
+axes[1].plot(rx, color="#EA580C", label="Received y[n] (echo + noise)")
+axes[1].plot(noise, color="#DC2626", alpha=0.45, label="Noise w[n]")
+axes[1].set_ylabel("Amplitude"); axes[1].legend(); axes[1].grid(True, alpha=0.3)
+
+axes[2].plot(lags, r_xy, color="#7C3AED", label="Cross-correlation R_xy[k]")
+axes[2].axvline(est_lag, color="#7C3AED", ls="--", label=f"Peak k={est_lag} ({est_dist:.0f} m)")
+axes[2].set_xlabel("Lag k (samples)"); axes[2].set_ylabel("R_xy[k]")
+axes[2].legend(); axes[2].grid(True, alpha=0.3)
+plt.tight_layout(); plt.show()`;
