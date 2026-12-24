@@ -29,8 +29,16 @@ import {
   type LearningMode,
 } from '../components/LabUI';
 
+import { Upload, X } from 'lucide-react';
+import {
+  computeAudioAutocorrelation,
+  computeAudioCrossCorrelation,
+} from '../dsp/audioMath';
+import { TeachingSection } from '../components/TeachingSection';
+import { useAudioLab } from '../context/AudioLabContext';
+
 type SubMode = 'autocorr' | 'xcorr';
-type AutoSignalType = 'white' | 'sinusoid' | 'ar1';
+type AutoSignalType = 'white' | 'sinusoid' | 'ar1' | 'audio' | 'noisy-audio' | 'filtered-audio';
 type PulseType = 'chirp' | 'barker' | 'gaussian-packet';
 
 const DEFAULT_AUTO = {
@@ -57,6 +65,16 @@ const DEFAULT_XCORR = {
 };
 
 export const CorrelationLab: React.FC = () => {
+  const {
+    recording,
+    secondaryRecording,
+    activeSamples,
+    mixedAudio,
+    filteredAudio,
+    uploadSecondaryAudioFile,
+    clearSecondaryAudio,
+    setExp3Snapshot,
+  } = useAudioLab();
   const [subMode, setSubMode] = useState<SubMode>('autocorr');
   const [mode, setMode] = useState<LearningMode>('experiment');
 
@@ -67,6 +85,9 @@ export const CorrelationLab: React.FC = () => {
 
   // Cross-correlation state
   const [xcorrParams, setXcorrParams] = useState(DEFAULT_XCORR);
+  const [xcorrSource, setXcorrSource] = useState<'synthetic' | 'audio-delay' | 'two-files'>('synthetic');
+  const [audioDelaySamples, setAudioDelaySamples] = useState(400);
+  const [audioNoiseRms, setAudioNoiseRms] = useState(0.05);
 
   // Animation loop for sliding lag demonstration
   useEffect(() => {
@@ -110,17 +131,28 @@ export const CorrelationLab: React.FC = () => {
     let signal: number[];
     let clean: number[] | null = null;
 
+    const isAudioModel =
+      signalType === 'audio' || signalType === 'noisy-audio' || signalType === 'filtered-audio';
+    const audioLen = Math.min(activeSamples.length, 4096);
     if (signalType === 'white') {
       signal = generateGaussianWhite(safeLen, variance, seed);
     } else if (signalType === 'ar1') {
       signal = generateAR1(safeLen, arCoeff, variance, seed, 'gaussian');
+    } else if (signalType === 'audio') {
+      signal = Array.from(activeSamples.subarray(0, audioLen));
+    } else if (signalType === 'noisy-audio') {
+      signal = Array.from(mixedAudio.noisy.subarray(0, audioLen));
+    } else if (signalType === 'filtered-audio') {
+      signal = Array.from(filteredAudio.subarray(0, audioLen));
     } else {
       const res = generateSinusoidPlusNoise(safeLen, freqHz, fs, 1.0, variance, seed);
       signal = res.signal;
       clean = res.clean;
     }
 
-    const rxx = autocorrelation(signal, maxLag, norm);
+    const rxx = isAudioModel
+      ? computeAudioAutocorrelation(signal, maxLag, norm)
+      : autocorrelation(signal, maxLag, norm);
     const stats = computeStats(signal);
 
     // Additional comparison autocorrelation curves for AR(1) / White noise
@@ -168,7 +200,29 @@ export const CorrelationLab: React.FC = () => {
       activeTheo,
       r0,
     };
-  }, [autoParams, activeLag]);
+  }, [autoParams, activeLag, activeSamples, mixedAudio.noisy, filteredAudio]);
+
+  // Real audio cross-correlation (delayed copy or uploaded second recording)
+  const audioXcorrData = useMemo(() => {
+    const cap = Math.min(activeSamples.length, 16000);
+    const refSig = activeSamples.subarray(0, cap);
+    let rxSig: Float32Array;
+    if (xcorrSource === 'two-files' && secondaryRecording) {
+      const n2 = Math.min(cap, secondaryRecording.left.length);
+      rxSig = secondaryRecording.left.subarray(0, n2);
+    } else {
+      const out = new Float32Array(cap);
+      const noise = generateGaussianWhite(cap, audioNoiseRms * audioNoiseRms, xcorrParams.seed);
+      const d = Math.max(0, Math.min(cap - 1, audioDelaySamples));
+      for (let i = 0; i < cap; i++) {
+        out[i] = (i >= d ? refSig[i - d] : 0) + noise[i];
+      }
+      rxSig = out;
+    }
+    const maxLag = Math.min(Math.max(800, audioDelaySamples + 250), Math.floor(cap / 2));
+    const xc = computeAudioCrossCorrelation(refSig, rxSig, maxLag, recording.sampleRate, true);
+    return { xc, refLen: refSig.length, rxLen: rxSig.length };
+  }, [activeSamples, secondaryRecording, xcorrSource, audioDelaySamples, audioNoiseRms, xcorrParams.seed, recording.sampleRate]);
 
   // --- Cross-Correlation Calculations ---
   const xcorrData = useMemo(() => {
@@ -199,6 +253,28 @@ export const CorrelationLab: React.FC = () => {
       snrDb,
     };
   }, [xcorrParams]);
+
+  useEffect(() => {
+    const isAudio = xcorrSource !== 'synthetic';
+    setExp3Snapshot({
+      sourceLabel:
+        autoParams.signalType === 'audio'
+          ? recording.name
+          : autoParams.signalType === 'noisy-audio'
+            ? `Noisy: ${recording.name}`
+            : autoParams.signalType === 'filtered-audio'
+              ? `Filtered: ${recording.name}`
+              : `Synthetic (${autoParams.signalType})`,
+      normMode: autoParams.norm,
+      selectedLag: activeLag,
+      selectedValue: autoData.activeRxx,
+      xcorrPeakLag: isAudio ? audioXcorrData.xc.peakLag : xcorrData.xc.peakLag,
+      xcorrPeakDelayMs: isAudio
+        ? audioXcorrData.xc.peakDelayMs
+        : (xcorrData.xc.peakLag / xcorrParams.fs) * 1000,
+      xcorrPeakVal: isAudio ? audioXcorrData.xc.peakValue : xcorrData.xc.peakValue,
+    });
+  }, [autoParams, activeLag, autoData.activeRxx, xcorrSource, audioXcorrData, xcorrData, xcorrParams.fs, recording.name, setExp3Snapshot]);
 
   return (
     <section className="space-y-5">
@@ -360,6 +436,9 @@ export const CorrelationLab: React.FC = () => {
                     { id: 'white', label: 'White Noise', eq: 'x[n] = w[n]' },
                     { id: 'sinusoid', label: 'Periodic Sinusoid + Noise', eq: 'sin(2πf₀n/fs) + w[n]' },
                     { id: 'ar1', label: 'Correlated AR(1) Process', eq: 'x[n] = a·x[n−1] + w[n]' },
+                    { id: 'audio', label: 'Active Audio s[n]', eq: recording.name.slice(0, 24) },
+                    { id: 'noisy-audio', label: 'Noisy Audio r[n]', eq: 's[n] + w[n]' },
+                    { id: 'filtered-audio', label: 'Filtered Audio ŷ[n]', eq: 'H(z) r[n]' },
                   ].map((opt) => (
                     <button
                       key={opt.id}
@@ -1052,8 +1131,158 @@ export const CorrelationLab: React.FC = () => {
               </InsightCallout>
             </div>
           </div>
+
+          {/* Real Uploaded Audio Cross-Correlation & Time-Delay Estimation */}
+          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  Real Audio Cross-Correlation (Samples &amp; Milliseconds)
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Reference A: {recording.name} ({recording.sampleRate.toLocaleString()} Hz)
+                </p>
+              </div>
+              <div className="inline-flex items-center gap-1 p-1 rounded-md bg-slate-100 dark:bg-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setXcorrSource('audio-delay')}
+                  className={`px-2.5 py-1 text-xs font-medium rounded cursor-pointer ${
+                    xcorrSource !== 'two-files'
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  Delayed Copy Test
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setXcorrSource('two-files')}
+                  className={`px-2.5 py-1 text-xs font-medium rounded cursor-pointer ${
+                    xcorrSource === 'two-files'
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  Upload Recording B
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+              {xcorrSource === 'two-files' ? (
+                <div className="md:col-span-2 flex flex-wrap items-center gap-2">
+                  <label className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md bg-sky-600 hover:bg-sky-700 text-white cursor-pointer">
+                    <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                    Choose Recording B
+                    <input
+                      type="file"
+                      accept="audio/*,.wav,.mp3,.ogg,.m4a,.flac"
+                      className="sr-only"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) void uploadSecondaryAudioFile(f);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                  {secondaryRecording && (
+                    <span className="inline-flex items-center gap-1.5 text-xs text-slate-700 dark:text-slate-300">
+                      {secondaryRecording.name}
+                      <button
+                        type="button"
+                        onClick={clearSecondaryAudio}
+                        aria-label="Remove secondary recording"
+                        className="p-0.5 hover:text-rose-600 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                    </span>
+                  )}
+                </div>
+              ) : (
+                <>
+                  <SliderControl
+                    id="audio-xc-delay"
+                    label="Artificial Delay"
+                    value={audioDelaySamples}
+                    min={0}
+                    max={1500}
+                    step={25}
+                    unit="samples"
+                    onChange={setAudioDelaySamples}
+                    helper={`${((audioDelaySamples / recording.sampleRate) * 1000).toFixed(2)} ms`}
+                  />
+                  <SliderControl
+                    id="audio-xc-noise"
+                    label="Channel Noise RMS"
+                    value={audioNoiseRms}
+                    min={0}
+                    max={0.25}
+                    step={0.01}
+                    format={(v) => v.toFixed(2)}
+                    onChange={setAudioNoiseRms}
+                  />
+                </>
+              )}
+              <MetricTile
+                label="Estimated Delay (samples)"
+                value={`${audioXcorrData.xc.peakLag}`}
+                unit="samples"
+                tone="accent"
+              />
+              <MetricTile
+                label="Estimated Delay (ms)"
+                value={audioXcorrData.xc.peakDelayMs.toFixed(2)}
+                unit="ms"
+                sublabel={`Peak ρ = ${audioXcorrData.xc.peakValue.toFixed(3)}`}
+                tone="positive"
+              />
+            </div>
+
+            <SignalChart
+              title="Audio Cross-Correlation Rxy[k] (FFT Accelerated)"
+              subtitle={
+                xcorrSource === 'two-files' && secondaryRecording
+                  ? `Comparing "${recording.name}" vs "${secondaryRecording.name}"`
+                  : `Peak at k = ${audioXcorrData.xc.peakLag} samples (${audioXcorrData.xc.peakDelayMs.toFixed(2)} ms)`
+              }
+              xLabel="Lag k (samples)"
+              yLabel="Normalized ρxy[k]"
+              height={220}
+              precision={3}
+              series={[
+                {
+                  id: 'axc',
+                  label: 'ρxy[k]',
+                  x: audioXcorrData.xc.lags,
+                  y: audioXcorrData.xc.values,
+                  color: SIGNAL_COLORS.correlation,
+                  type: 'area',
+                  strokeWidth: 1.6,
+                },
+              ]}
+              markers={[
+                {
+                  x: audioXcorrData.xc.peakLag,
+                  label: `Peak ${audioXcorrData.xc.peakLag}`,
+                  color: SIGNAL_COLORS.noise,
+                },
+              ]}
+            />
+          </div>
         </>
       )}
+
+      <TeachingSection
+        testing="How temporal memory, periodicity, and time delays appear in autocorrelation Rxx[k] and cross-correlation Rxy[k] for both synthetic noise and uploaded audio."
+        concept="Autocorrelation, Biased vs. Unbiased Estimators, Cross-Correlation & Time-Delay Estimation"
+        equation="Rxx[k] = E{x[n] x[n−k]}   |   Rxy[k] = E{y[n] x[n−k]}   |   Δt = d̂ / fs"
+        graphRepresents="Shifted waveform overlap, instantaneous sample products, Rxx[k] vs lag, and FFT cross-correlation peak locating relative delay in samples and milliseconds."
+        expectedObservation="White noise collapses to lag 0; correlated AR(1) decays as a^|k|; periodic audio shows repeated peaks; cross-correlation peaks sharply at the true channel delay."
+        actualInterpretation={`Currently viewing ${autoParams.signalType} (${autoParams.norm} estimator) with R[${activeLag}] = ${autoData.activeRxx.toFixed(4)}. Audio cross-correlation peak is ${audioXcorrData.xc.peakLag} samples (${audioXcorrData.xc.peakDelayMs.toFixed(2)} ms).`}
+        application="Speech pitch detection, microphone array synchronization, echo cancellation, radar/sonar ranging, and acoustic event localization."
+      />
     </section>
   );
 };

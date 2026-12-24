@@ -1,13 +1,16 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   generateGaussianWhite,
   generateUniformRange,
   uniformRangeTheory,
 } from '../dsp/prng';
-import { computeStats } from '../dsp/math';
+import { computeStats, computeHistogram } from '../dsp/math';
 import { buildColabInv1 } from '../dsp/colabSnippets';
 import { SignalChart } from '../components/SignalChart';
 import { SIGNAL_COLORS } from '../components/signalColors';
+import { AudioPlayerCard } from '../components/AudioPlayerCard';
+import { TeachingSection } from '../components/TeachingSection';
+import { useAudioLab } from '../context/AudioLabContext';
 import {
   ColabCodePanel,
   EquationBlock,
@@ -30,6 +33,14 @@ const DEFAULT_GEN = {
 };
 
 export const GenerationLab: React.FC = () => {
+  const {
+    recording,
+    activeSamples,
+    mixedAudio,
+    noiseConfig,
+    updateNoiseConfig,
+    setExp1Snapshot,
+  } = useAudioLab();
   const [mode, setMode] = useState<LearningMode>('experiment');
   const [params, setParams] = useState(DEFAULT_GEN);
 
@@ -72,6 +83,8 @@ export const GenerationLab: React.FC = () => {
         (params.compareDist === 'gaussian' ? g1Stats.variance * g2Stats.variance : u1Stats.variance * u2Stats.variance)
       ) * Math.max(1, n - 1);
     const corrBetween = denom > 1e-12 ? crossSum / denom : 0;
+    const h1 = computeHistogram(params.compareDist === 'gaussian' ? gauss1 : unif1, 18);
+    const h2 = computeHistogram(params.compareDist === 'gaussian' ? gauss2 : unif2, 18);
 
     return {
       nAxis,
@@ -86,8 +99,39 @@ export const GenerationLab: React.FC = () => {
       uTheo,
       gaussStd,
       corrBetween,
+      h1,
+      h2,
     };
   }, [params, safeLow, safeHigh]);
+
+  useEffect(() => {
+    const isG = params.compareDist === 'gaussian';
+    setExp1Snapshot({
+      distribution: params.compareDist,
+      n: params.n,
+      mean: isG ? params.gaussMean : data.uTheo.mean,
+      variance: isG ? params.gaussVar : data.uTheo.variance,
+      r1Mean: isG ? data.g1Stats.mean : data.u1Stats.mean,
+      r1Var: isG ? data.g1Stats.variance : data.u1Stats.variance,
+      r2Mean: isG ? data.g2Stats.mean : data.u2Stats.mean,
+      r2Var: isG ? data.g2Stats.variance : data.u2Stats.variance,
+      seed: params.seed1,
+    });
+  }, [params, data, setExp1Snapshot]);
+
+  const audioPreviewLen = Math.min(400, activeSamples.length);
+  const audioPreviewX = useMemo(
+    () => Array.from({ length: audioPreviewLen }, (_, i) => i),
+    [audioPreviewLen]
+  );
+  const audioPreviewOrig = useMemo(
+    () => Array.from(activeSamples.subarray(0, audioPreviewLen)),
+    [activeSamples, audioPreviewLen]
+  );
+  const audioPreviewNoisy = useMemo(
+    () => Array.from(mixedAudio.noisy.subarray(0, audioPreviewLen)),
+    [mixedAudio.noisy, audioPreviewLen]
+  );
 
   const colabCode = useMemo(
     () =>
@@ -404,11 +448,103 @@ export const GenerationLab: React.FC = () => {
             />
           </div>
 
-          <InsightCallout title="Interpretation">
-            <p>
-              The Gaussian signal has unbounded tails—occasional samples exceed <span className="font-mono">±2σ</span>—whereas the uniform signal is strictly clipped inside <span className="font-mono">[{safeLow.toFixed(2)}, {safeHigh.toFixed(2)}]</span>. Comparing Realization 1 and Realization 2 shows they differ at nearly every index (<span className="font-mono">ρ₁₂ = {data.corrBetween.toFixed(3)}</span>) even though they share identical distribution parameters. Click <strong>New Realization</strong> to draw a fresh pair.
-            </p>
-          </InsightCallout>
+          {/* Amplitude Distributions of Both Realizations */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <SignalChart
+              title={`Realization 1 Amplitude Distribution (${params.compareDist})`}
+              subtitle={`Seed ${params.seed1} · Mean ${(params.compareDist === 'gaussian' ? data.g1Stats.mean : data.u1Stats.mean).toFixed(3)}, Var ${(params.compareDist === 'gaussian' ? data.g1Stats.variance : data.u1Stats.variance).toFixed(3)}`}
+              xLabel="Amplitude"
+              yLabel="Density"
+              height={200}
+              precision={3}
+              series={[
+                {
+                  id: 'h1',
+                  label: `Seed ${params.seed1}`,
+                  x: data.h1.centers,
+                  y: data.h1.density,
+                  color: SIGNAL_COLORS.original,
+                  type: 'bar',
+                  barWidth: data.h1.binWidth * 0.88,
+                  opacity: 0.72,
+                },
+              ]}
+            />
+            <SignalChart
+              title={`Realization 2 Amplitude Distribution (${params.compareDist})`}
+              subtitle={`Seed ${params.seed2} · Mean ${(params.compareDist === 'gaussian' ? data.g2Stats.mean : data.u2Stats.mean).toFixed(3)}, Var ${(params.compareDist === 'gaussian' ? data.g2Stats.variance : data.u2Stats.variance).toFixed(3)}`}
+              xLabel="Amplitude"
+              yLabel="Density"
+              height={200}
+              precision={3}
+              series={[
+                {
+                  id: 'h2',
+                  label: `Seed ${params.seed2}`,
+                  x: data.h2.centers,
+                  y: data.h2.density,
+                  color: SIGNAL_COLORS.noise,
+                  type: 'bar',
+                  barWidth: data.h2.binWidth * 0.88,
+                  opacity: 0.72,
+                },
+              ]}
+            />
+          </div>
+
+          {/* Add Artificial Gaussian Noise to Uploaded Audio */}
+          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  4. Add Artificial Gaussian Noise to Active Audio: y[n] = s[n] + w[n]
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Recording: {recording.name} · Current SNR = {mixedAudio.snrDb.toFixed(2)} dB
+                </p>
+              </div>
+              <div className="w-full sm:w-64">
+                <SliderControl
+                  id="exp1-audio-noise"
+                  label="Noise RMS"
+                  value={noiseConfig.intensity}
+                  min={0}
+                  max={0.3}
+                  step={0.005}
+                  format={(v) => v.toFixed(3)}
+                  onChange={(v) => updateNoiseConfig({ type: 'gaussian', intensity: v, seed: params.seed1 })}
+                />
+              </div>
+            </div>
+
+            <SignalChart
+              title="Audio Waveform Before & After Adding Gaussian Noise (First 400 Samples)"
+              subtitle={`y[n] = s[n] + w[n] (seed ${noiseConfig.seed})`}
+              xLabel="Sample index n"
+              yLabel="Amplitude"
+              height={200}
+              precision={4}
+              series={[
+                { id: 'ao', label: 'Original s[n]', x: audioPreviewX, y: audioPreviewOrig, color: SIGNAL_COLORS.original, strokeWidth: 1.5 },
+                { id: 'an', label: 'Noisy y[n]', x: audioPreviewX, y: audioPreviewNoisy, color: SIGNAL_COLORS.received, strokeWidth: 1.25, opacity: 0.78 },
+              ]}
+            />
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <AudioPlayerCard track="original" samples={activeSamples} compact />
+              <AudioPlayerCard track="noisy" samples={mixedAudio.noisy} compact />
+            </div>
+          </div>
+
+          <TeachingSection
+            testing="Why two independent realizations from the exact same Gaussian or Uniform distribution produce different sample-by-sample waveforms, and how synthetic Gaussian noise corrupts real audio."
+            concept="Random Processes, Independent Realizations, Seeds & Additive Noise Model"
+            equation="x[n] ~ N(μ, σ²)  |  u[n] ~ U(a, b)  |  y[n] = s[n] + w[n]"
+            graphRepresents="Time waveforms and normalized amplitude histograms for two independent draws, plus a real audio segment with additive Gaussian noise."
+            expectedObservation="Gaussian samples show unbounded bell-shaped tails while Uniform samples stay clipped inside [a, b]. Pairwise correlation ρ₁₂ hovers near 0."
+            actualInterpretation={`With N = ${params.n}, Realization 1 and 2 have pairwise correlation ρ₁₂ = ${data.corrBetween.toFixed(3)}. Injecting Gaussian noise at RMS ${noiseConfig.intensity.toFixed(3)} gives an audio SNR of ${mixedAudio.snrDb.toFixed(2)} dB.`}
+            application="Repeatable simulation of thermal amplifier noise and ADC quantization error before deploying real-time DSP audio hardware."
+          />
 
           <ColabCodePanel title="Investigation 1: Random-Signal Generation" code={colabCode} />
         </div>

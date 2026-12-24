@@ -5,25 +5,24 @@
 
 import React, { useEffect, useState } from 'react';
 import { Menu, Moon, Sun, X } from 'lucide-react';
+import { AudioLabProvider } from './context/AudioLabContext';
+import { AudioWorkbench, type LabNavTarget } from './labs/AudioWorkbench';
 import { GenerationLab } from './labs/GenerationLab';
 import { DistributionsLab } from './labs/DistributionsLab';
 import { CorrelationLab } from './labs/CorrelationLab';
 import { PsdLab } from './labs/PsdLab';
-import { NoiseRemovalLab } from './labs/NoiseRemovalLab';
-import { IntegratedAnalysisLab } from './labs/IntegratedAnalysisLab';
-import { ChallengesLab } from './labs/ChallengesLab';
+import { RealWorldAudioLab } from './labs/RealWorldAudioLab';
+import { ResultsAnalysisLab } from './labs/ResultsAnalysisLab';
 import { SIGNAL_COLOR_LEGEND } from './components/signalColors';
 
-type LabRoute = 'inv1' | 'inv2' | 'inv3' | 'inv4' | 'inv5' | 'synthesis' | 'challenges';
-
-const NAV_ITEMS: { id: LabRoute; label: string }[] = [
-  { id: 'inv1', label: '1. Signals' },
-  { id: 'inv2', label: '2. Distributions' },
-  { id: 'inv3', label: '3. Correlation' },
-  { id: 'inv4', label: '4. PSD' },
-  { id: 'inv5', label: '5. Practical' },
-  { id: 'synthesis', label: 'Synthesis' },
-  { id: 'challenges', label: 'Quiz' },
+const NAV_ITEMS: { id: LabNavTarget; label: string; fullTitle: string }[] = [
+  { id: 'workbench', label: 'Workbench', fullTitle: 'Audio Workbench' },
+  { id: 'exp1', label: 'Exp 1', fullTitle: 'Exp 1 — Random Signal Generation' },
+  { id: 'exp2', label: 'Exp 2', fullTitle: 'Exp 2 — Distributions & Statistics' },
+  { id: 'exp3', label: 'Exp 3', fullTitle: 'Exp 3 — Autocorrelation & Delay' },
+  { id: 'exp4', label: 'Exp 4', fullTitle: 'Exp 4 — Power Spectral Density' },
+  { id: 'exp5', label: 'Exp 5', fullTitle: 'Exp 5 — Real-World Audio Lab' },
+  { id: 'results', label: 'Results', fullTitle: 'Results & Analysis Report' },
 ];
 
 function getInitialTheme(): 'light' | 'dark' {
@@ -36,8 +35,8 @@ function getInitialTheme(): 'light' | 'dark' {
   return 'light';
 }
 
-export default function App() {
-  const [activeLab, setActiveLab] = useState<LabRoute>('inv1');
+function LabShell() {
+  const [activeLab, setActiveLab] = useState<LabNavTarget>('workbench');
   const [theme, setTheme] = useState<'light' | 'dark'>(getInitialTheme);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -55,31 +54,24 @@ export default function App() {
     }
   }, [theme]);
 
-  const handleSelectLab = (lab: LabRoute) => {
+  const handleSelectLab = (lab: LabNavTarget) => {
     setActiveLab(lab);
     setMobileMenuOpen(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const mapChallengeTarget = (target: 'correlation' | 'psd' | 'noise-removal' | 'concepts'): LabRoute => {
-    if (target === 'correlation') return 'inv3';
-    if (target === 'psd') return 'inv4';
-    if (target === 'noise-removal') return 'inv5';
-    return 'inv2';
-  };
-
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 dark:bg-[#0B1120] text-slate-900 dark:text-slate-100 transition-colors">
       {/* Three-Zone Top Bar */}
-      <header className="sticky top-0 z-30 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-[#0F172A]/95 backdrop-blur-sm">
+      <header className="sticky top-0 z-30 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-[#0F172A]/95 backdrop-blur-sm print:hidden">
         <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-6">
           {/* Zone 1: Single-line wordmark */}
           <button
             type="button"
-            onClick={() => handleSelectLab('inv1')}
+            onClick={() => handleSelectLab('workbench')}
             className="text-base font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0 cursor-pointer"
           >
-            Random Signals Lab
+            DSP LAB
           </button>
 
           {/* Zone 2: Concise single-line navigation links */}
@@ -93,6 +85,7 @@ export default function App() {
                 <button
                   key={item.id}
                   type="button"
+                  title={item.fullTitle}
                   onClick={() => handleSelectLab(item.id)}
                   className={`py-1 whitespace-nowrap shrink-0 transition-colors border-b-2 cursor-pointer ${
                     active
@@ -172,23 +165,21 @@ export default function App() {
 
       {/* Main Content */}
       <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-6">
-        {activeLab === 'inv1' && <GenerationLab />}
-        {activeLab === 'inv2' && <DistributionsLab />}
-        {activeLab === 'inv3' && <CorrelationLab />}
-        {activeLab === 'inv4' && <PsdLab />}
-        {activeLab === 'inv5' && <NoiseRemovalLab />}
-        {activeLab === 'synthesis' && (
-          <IntegratedAnalysisLab onNavigate={(target) => handleSelectLab(target)} />
-        )}
-        {activeLab === 'challenges' && (
-          <ChallengesLab onNavigateLab={(lab) => handleSelectLab(mapChallengeTarget(lab))} />
-        )}
+        {activeLab === 'workbench' && <AudioWorkbench onNavigate={handleSelectLab} />}
+        {activeLab === 'exp1' && <GenerationLab />}
+        {activeLab === 'exp2' && <DistributionsLab />}
+        {activeLab === 'exp3' && <CorrelationLab />}
+        {activeLab === 'exp4' && <PsdLab />}
+        {activeLab === 'exp5' && <RealWorldAudioLab />}
+        {activeLab === 'results' && <ResultsAnalysisLab onNavigate={handleSelectLab} />}
       </main>
 
-      {/* Quiet Color Legend Footer */}
-      <footer className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A]">
+      {/* Quiet Privacy & Signal Color Legend Footer */}
+      <footer className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] print:hidden">
         <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400">
-          <div>Chapter 9 · Group 9 Discrete-Time Random Signals Laboratory</div>
+          <div>
+            DSP LAB — Random Signals &amp; Audio Processing · Uploaded audio is processed locally in your browser.
+          </div>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
             {SIGNAL_COLOR_LEGEND.map((item) => (
               <span key={item.key} className="inline-flex items-center gap-1.5 whitespace-nowrap">
@@ -203,5 +194,13 @@ export default function App() {
         </div>
       </footer>
     </div>
+  );
+}
+
+export default function App() {
+  return (
+    <AudioLabProvider>
+      <LabShell />
+    </AudioLabProvider>
   );
 }

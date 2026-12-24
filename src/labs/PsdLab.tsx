@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { generateAR1, generateGaussianWhite } from '../dsp/prng';
 import {
   applyZeroPhaseFilter,
@@ -10,10 +10,14 @@ import {
   theoreticalAR1Rxx,
   theoreticalWhitePSD,
   welchPSD,
+  type WindowType,
 } from '../dsp/math';
+import { computeBandPower, findSpectralPeaks } from '../dsp/audioMath';
 import { SignalChart } from '../components/SignalChart';
 import { SIGNAL_COLORS } from '../components/signalColors';
 import { buildColabInv4 } from '../dsp/colabSnippets';
+import { TeachingSection } from '../components/TeachingSection';
+import { useAudioLab } from '../context/AudioLabContext';
 import {
   ColabCodePanel,
   EquationBlock,
@@ -24,7 +28,7 @@ import {
   type LearningMode,
 } from '../components/LabUI';
 
-type PsdScenario = 'white' | 'ar1' | 'compare' | 'filtered';
+type PsdScenario = 'audio' | 'white' | 'ar1' | 'compare' | 'filtered';
 
 const DEFAULT_PSD = {
   scenario: 'compare' as PsdScenario,
@@ -36,11 +40,15 @@ const DEFAULT_PSD = {
   filterOrder: 24,
   segmentLength: 256,
   overlapPct: 50,
+  windowType: 'hann' as WindowType,
+  bandLowHz: 150,
+  bandHighHz: 1200,
   scaleDb: false,
   seed: 42,
 };
 
 export const PsdLab: React.FC = () => {
+  const { recording, activeSamples, mixedAudio, filteredAudio, setExp4Snapshot } = useAudioLab();
   const [mode, setMode] = useState<LearningMode>('experiment');
   const [params, setParams] = useState(DEFAULT_PSD);
 
@@ -66,13 +74,25 @@ export const PsdLab: React.FC = () => {
     const maxLag = 24;
     const overlapFrac = overlapPct / 100;
 
-    const rawWhite = generateGaussianWhite(length, variance, seed);
+    const effectiveFs = scenario === 'audio' ? recording.sampleRate : fs;
+    const audioCap = Math.min(activeSamples.length, 32768);
+    const rawWhite = generateGaussianWhite(
+      scenario === 'audio' ? audioCap : length,
+      scenario === 'audio' ? Math.max(0.0005, computeStats(Array.from(activeSamples.subarray(0, audioCap))).variance) : variance,
+      seed
+    );
     let primarySignal = rawWhite;
     let secondarySignal: number[] | null = null;
     let midArSignal: number[] | null = null;
+    let audioFiltSig: number[] | null = null;
     let filterLabel = '';
 
-    if (scenario === 'ar1') {
+    if (scenario === 'audio') {
+      primarySignal = Array.from(activeSamples.subarray(0, audioCap));
+      secondarySignal = Array.from(mixedAudio.noisy.subarray(0, audioCap));
+      audioFiltSig = Array.from(filteredAudio.subarray(0, audioCap));
+      midArSignal = rawWhite;
+    } else if (scenario === 'ar1') {
       primarySignal = generateAR1(length, arCoeff, variance, seed, 'gaussian');
     } else if (scenario === 'compare') {
       primarySignal = generateAR1(length, arCoeff, variance, seed, 'gaussian');
@@ -85,23 +105,33 @@ export const PsdLab: React.FC = () => {
       primarySignal = applyZeroPhaseFilter(rawWhite, lpf);
     }
 
-    const psdMain = welchPSD(primarySignal, fs, Math.min(segmentLength, length), overlapFrac);
+    const psdMain = welchPSD(
+      primarySignal,
+      effectiveFs,
+      Math.min(segmentLength, primarySignal.length),
+      overlapFrac,
+      params.windowType
+    );
     const psdBefore = secondarySignal
-      ? welchPSD(secondarySignal, fs, Math.min(segmentLength, length), overlapFrac)
+      ? welchPSD(secondarySignal, effectiveFs, Math.min(segmentLength, secondarySignal.length), overlapFrac, params.windowType)
       : null;
     const psdMidAr = midArSignal
-      ? welchPSD(midArSignal, fs, Math.min(segmentLength, length), overlapFrac)
+      ? welchPSD(midArSignal, effectiveFs, Math.min(segmentLength, midArSignal.length), overlapFrac, params.windowType)
+      : null;
+    const psdAudioFilt = audioFiltSig
+      ? welchPSD(audioFiltSig, effectiveFs, Math.min(segmentLength, audioFiltSig.length), overlapFrac, params.windowType)
       : null;
 
     let theoPsd: number[];
-    if (scenario === 'white') {
-      theoPsd = theoreticalWhitePSD(psdMain.frequencies, variance, fs);
+    if (scenario === 'white' || scenario === 'audio') {
+      const varRef = scenario === 'audio' ? computeStats(rawWhite).variance : variance;
+      theoPsd = theoreticalWhitePSD(psdMain.frequencies, varRef, effectiveFs);
     } else if (scenario === 'ar1' || scenario === 'compare') {
-      theoPsd = theoreticalAR1PSD(psdMain.frequencies, arCoeff, variance, fs);
+      theoPsd = theoreticalAR1PSD(psdMain.frequencies, arCoeff, variance, effectiveFs);
     } else {
-      const lpf = designWindowedSincLPF(filterOrder, fc, fs);
-      const magSq = filterMagSquaredResponse(lpf, psdMain.frequencies, fs);
-      const flat = theoreticalWhitePSD(psdMain.frequencies, variance, fs);
+      const lpf = designWindowedSincLPF(filterOrder, fc, effectiveFs);
+      const magSq = filterMagSquaredResponse(lpf, psdMain.frequencies, effectiveFs);
+      const flat = theoreticalWhitePSD(psdMain.frequencies, variance, effectiveFs);
       theoPsd = magSq.map((m, i) => m * flat[i]);
     }
 
@@ -124,16 +154,22 @@ export const PsdLab: React.FC = () => {
     const powerRetentionPct =
       statsBefore && statsBefore.power > 0 ? (statsMain.power / statsBefore.power) * 100 : 100;
 
+    const topPeaks = findSpectralPeaks(psdMain, 5);
+    const bandInfo = computeBandPower(psdMain, params.bandLowHz, params.bandHighHz);
+
     return {
+      effectiveFs,
       nAxis,
       primaryView: primarySignal.slice(0, displayLen),
       secondaryView: secondarySignal ? secondarySignal.slice(0, displayLen) : null,
       psdMain,
       psdBefore,
       psdMidAr,
+      psdAudioFilt,
       psdMainY: params.scaleDb ? psdMain.psdDb : psdMain.psd,
       psdBeforeY: psdBefore ? (params.scaleDb ? psdBefore.psdDb : psdBefore.psd) : null,
       psdMidArY: psdMidAr ? (params.scaleDb ? psdMidAr.psdDb : psdMidAr.psd) : null,
+      psdAudioFiltY: psdAudioFilt ? (params.scaleDb ? psdAudioFilt.psdDb : psdAudioFilt.psd) : null,
       theoPsdY: params.scaleDb ? toDb(theoPsd) : theoPsd,
       rxxMain,
       rxxBefore,
@@ -143,8 +179,22 @@ export const PsdLab: React.FC = () => {
       filterLabel,
       fc,
       powerRetentionPct,
+      topPeaks,
+      bandInfo,
     };
-  }, [params, safeCutoff]);
+  }, [params, safeCutoff, recording.sampleRate, activeSamples, mixedAudio.noisy, filteredAudio]);
+
+  useEffect(() => {
+    setExp4Snapshot({
+      sourceLabel: params.scenario === 'audio' ? recording.name : `Synthetic (${params.scenario})`,
+      windowType: params.windowType,
+      segmentLength: params.segmentLength,
+      overlapPct: params.overlapPct,
+      peakFreqHz: data.topPeaks[0]?.frequencyHz ?? 0,
+      peakPsdDb: data.topPeaks[0]?.psdDb ?? -100,
+      avgPower: data.psdMain.avgPower,
+    });
+  }, [params.scenario, params.windowType, params.segmentLength, params.overlapPct, recording.name, data, setExp4Snapshot]);
 
   return (
     <section className="space-y-5">
@@ -254,6 +304,7 @@ export const PsdLab: React.FC = () => {
             <div className="grid grid-cols-1 gap-1.5">
               {[
                 { id: 'compare', label: 'Compare White vs. AR(1)', sub: 'a=0, a=0.45, and custom a' },
+                { id: 'audio', label: 'Active Audio PSD', sub: recording.name.slice(0, 26) },
                 { id: 'white', label: 'White Noise', sub: 'Flat theoretical PSD' },
                 { id: 'ar1', label: 'Correlated AR(1) Noise', sub: 'Single colored spectrum' },
                 { id: 'filtered', label: 'Low-Pass Filtered White Noise', sub: 'Before vs after overlay' },
@@ -375,6 +426,23 @@ export const PsdLab: React.FC = () => {
               onChange={(v) => setParams((p) => ({ ...p, overlapPct: v }))}
               helper={`noverlap = ${data.psdMain.overlapSamples} samples`}
             />
+
+            <div className="space-y-1.5">
+              <label htmlFor="psd-window" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                Window Function
+              </label>
+              <select
+                id="psd-window"
+                value={params.windowType}
+                onChange={(e) => setParams((p) => ({ ...p, windowType: e.target.value as WindowType }))}
+                className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100"
+              >
+                <option value="hann">Hann (balanced)</option>
+                <option value="hamming">Hamming (speech standard)</option>
+                <option value="blackman">Blackman (lowest sidelobes)</option>
+                <option value="rectangular">Rectangular (highest leakage)</option>
+              </select>
+            </div>
           </div>
         </aside>
 
@@ -452,15 +520,27 @@ export const PsdLab: React.FC = () => {
                     },
                   ]
                 : []),
+              ...(data.psdAudioFilt && data.psdAudioFiltY
+                ? [
+                    {
+                      id: 'psd-audio-filt',
+                      label: 'Filtered Audio ŷ[n]',
+                      x: data.psdAudioFilt.frequencies,
+                      y: data.psdAudioFiltY,
+                      color: SIGNAL_COLORS.filtered,
+                      strokeWidth: 1.8,
+                    },
+                  ]
+                : []),
               ...(data.psdMidAr && data.psdMidArY
                 ? [
                     {
                       id: 'psd-midar',
-                      label: 'AR(1) (a=0.45)',
+                      label: params.scenario === 'audio' ? 'Matched White Noise' : 'AR(1) (a=0.45)',
                       x: data.psdMidAr.frequencies,
                       y: data.psdMidArY,
                       color: SIGNAL_COLORS.received,
-                      strokeWidth: 1.7,
+                      strokeWidth: 1.6,
                     },
                   ]
                 : []),
@@ -595,6 +675,76 @@ export const PsdLab: React.FC = () => {
               </p>
             )}
           </InsightCallout>
+
+          {/* Spectral Peak Inspector & Band Power Integrator */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 space-y-2.5">
+              <h3 className="text-xs font-semibold text-slate-900 dark:text-white">
+                Top Spectral Peaks (Welch PSD)
+              </h3>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs font-mono tabular-nums">
+                  <thead>
+                    <tr className="border-b border-slate-100 dark:border-slate-800 text-slate-500 dark:text-slate-400">
+                      <th className="text-left py-1.5 font-sans font-medium">Rank</th>
+                      <th className="text-right py-1.5 font-medium">Frequency</th>
+                      <th className="text-right py-1.5 font-medium">PSD (dB/Hz)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                    {data.topPeaks.map((pk, idx) => (
+                      <tr key={idx}>
+                        <td className="py-1.5 font-sans text-slate-600 dark:text-slate-400">#{idx + 1}</td>
+                        <td className="py-1.5 text-right">{pk.frequencyHz.toFixed(1)} Hz</td>
+                        <td className="py-1.5 text-right">{pk.psdDb.toFixed(2)} dB/Hz</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 space-y-3">
+              <h3 className="text-xs font-semibold text-slate-900 dark:text-white">
+                Frequency Band Power Integrator
+              </h3>
+              <div className="grid grid-cols-2 gap-3">
+                <SliderControl
+                  id="band-low"
+                  label="Low Band Edge"
+                  value={params.bandLowHz}
+                  min={0}
+                  max={Math.floor(data.effectiveFs / 2 - 50)}
+                  step={25}
+                  unit="Hz"
+                  onChange={(v) => setParams((p) => ({ ...p, bandLowHz: Math.min(v, p.bandHighHz - 25) }))}
+                />
+                <SliderControl
+                  id="band-high"
+                  label="High Band Edge"
+                  value={Math.min(Math.floor(data.effectiveFs / 2), params.bandHighHz)}
+                  min={50}
+                  max={Math.floor(data.effectiveFs / 2)}
+                  step={25}
+                  unit="Hz"
+                  onChange={(v) => setParams((p) => ({ ...p, bandHighHz: Math.max(v, p.bandLowHz + 25) }))}
+                />
+              </div>
+              <div className="text-xs font-mono tabular-nums text-slate-700 dark:text-slate-200">
+                Band power: <strong>{data.bandInfo.bandPower.toExponential(3)} V²</strong> ({data.bandInfo.fractionPct.toFixed(1)}% of total integrated power)
+              </div>
+            </div>
+          </div>
+
+          <TeachingSection
+            testing="How signal power distributes across frequency for white noise, correlated AR(1) processes, filtered noise, and real uploaded audio using Welch's averaged periodogram."
+            concept="Power Spectral Density, Welch's Method, Window Leakage & Wiener–Khinchin Theorem"
+            equation="S_X(e^jω) ⇔ R_X[k]   |   S_Y(f) = |H(f)|² · S_X(f)"
+            graphRepresents="One-sided PSD versus frequency (Hz) on a consistent axis, paired with time-domain waveform and autocorrelation dual."
+            expectedObservation="Ideal white noise is flat at 2σ²/fs. AR(1) noise slopes toward low (a > 0) or high (a < 0) frequencies. Real audio shows concentrated formant/harmonic peaks."
+            actualInterpretation={`Top spectral peak is at ${(data.topPeaks[0]?.frequencyHz ?? 0).toFixed(1)} Hz (${(data.topPeaks[0]?.psdDb ?? -100).toFixed(1)} dB/Hz) using ${params.windowType} windowing (${data.psdMain.segmentCount} segments, Δf = ${(data.effectiveFs / data.psdMain.nfft).toFixed(2)} Hz).`}
+            application="Spectrum monitoring, receiver noise-floor measurement, interference hunting, and designing matched digital filters."
+          />
 
           <ColabCodePanel
             title="Investigation 4: Power Spectral Density (scipy.signal.welch)"

@@ -276,14 +276,33 @@ export function delaySignal(signal: readonly number[], delaySamples: number): nu
   return out;
 }
 
-/** Hann window of length M. */
-export function hannWindow(m: number): number[] {
+export type WindowType = 'hann' | 'hamming' | 'blackman' | 'rectangular';
+
+/** Compute a classic analysis window of length M. */
+export function windowFunction(type: WindowType, m: number): number[] {
   if (m <= 1) return [1];
   const w = new Array<number>(m);
+  const denom = m - 1;
   for (let n = 0; n < m; n++) {
-    w[n] = 0.5 * (1 - Math.cos((2 * Math.PI * n) / (m - 1)));
+    if (type === 'rectangular') {
+      w[n] = 1;
+    } else if (type === 'hamming') {
+      w[n] = 0.54 - 0.46 * Math.cos((2 * Math.PI * n) / denom);
+    } else if (type === 'blackman') {
+      w[n] =
+        0.42 -
+        0.5 * Math.cos((2 * Math.PI * n) / denom) +
+        0.08 * Math.cos((4 * Math.PI * n) / denom);
+    } else {
+      w[n] = 0.5 * (1 - Math.cos((2 * Math.PI * n) / denom));
+    }
   }
   return w;
+}
+
+/** Hann window of length M. */
+export function hannWindow(m: number): number[] {
+  return windowFunction('hann', m);
 }
 
 export interface WelchResult {
@@ -295,18 +314,20 @@ export interface WelchResult {
   nfft: number;
   segmentLength: number;
   overlapSamples: number;
+  windowType: WindowType;
 }
 
 /**
  * Welch's method for one-sided Power Spectral Density estimation.
- * Uses a Hann window with configurable overlap and proper energy normalization
+ * Uses a selectable window with configurable overlap and proper energy normalization
  * so that sum(psd) * df approximates the average signal power E{x^2}.
  */
 export function welchPSD(
   signal: readonly number[],
   fs: number,
   requestedSegmentLength = 128,
-  overlapFraction = 0.5
+  overlapFraction = 0.5,
+  windowType: WindowType = 'hann'
 ): WelchResult {
   const n = signal.length;
   const safeFs = Math.max(1e-6, fs);
@@ -320,6 +341,7 @@ export function welchPSD(
       nfft: 4,
       segmentLength: n,
       overlapSamples: 0,
+      windowType,
     };
   }
 
@@ -328,7 +350,7 @@ export function welchPSD(
   const overlapSamples = Math.min(segLen - 1, Math.floor(segLen * safeOverlapFrac));
   const nfft = nextPow2(segLen);
   const step = Math.max(1, segLen - overlapSamples);
-  const win = hannWindow(segLen);
+  const win = windowFunction(windowType, segLen);
 
   let winEnergy = 0;
   for (let i = 0; i < segLen; i++) winEnergy += win[i] * win[i];
@@ -392,6 +414,7 @@ export function welchPSD(
     nfft,
     segmentLength: segLen,
     overlapSamples,
+    windowType,
   };
 }
 

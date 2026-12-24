@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   generateAR1,
   generateGaussianWhite,
@@ -18,6 +18,8 @@ import {
 import { buildColabInv2 } from '../dsp/colabSnippets';
 import { SignalChart } from '../components/SignalChart';
 import { SIGNAL_COLORS } from '../components/signalColors';
+import { TeachingSection } from '../components/TeachingSection';
+import { useAudioLab } from '../context/AudioLabContext';
 import {
   ColabCodePanel,
   EquationBlock,
@@ -28,7 +30,7 @@ import {
   type LearningMode,
 } from '../components/LabUI';
 
-type DistTab = 'distributions' | 'gaussian-white';
+type DistTab = 'distributions' | 'audio-compare' | 'gaussian-white';
 type NoiseScenario = 'gauss-white' | 'uniform-white' | 'gauss-corr' | 'nongauss-corr';
 
 const DEFAULT_DIST = {
@@ -70,6 +72,7 @@ const GW_META: Record<NoiseScenario, { title: string; dist: string; spec: string
 };
 
 export const DistributionsLab: React.FC = () => {
+  const { recording, activeSamples, mixedAudio, setExp2Snapshot } = useAudioLab();
   const [tab, setTab] = useState<DistTab>('distributions');
   const [mode, setMode] = useState<LearningMode>('experiment');
   const [params, setParams] = useState(DEFAULT_DIST);
@@ -150,6 +153,44 @@ export const DistributionsLab: React.FC = () => {
       convergenceRows,
     };
   }, [params, safeLow, safeHigh]);
+
+  // Real audio vs artificial noise distributions (NO false Gaussian curve on real audio!)
+  const audioCompareData = useMemo(() => {
+    const n = Math.min(activeSamples.length, 10000);
+    const audioSlice = Array.from(activeSamples.subarray(0, n));
+    const noisySlice = Array.from(mixedAudio.noisy.subarray(0, n));
+    const aStats = computeStats(audioSlice);
+    const nStats = computeStats(noisySlice);
+    const matchVar = Math.max(0.001, aStats.variance);
+    const gNoise = generateGaussianWhite(n, matchVar, params.seed, 0);
+    const uNoise = generateUniformWhite(n, matchVar, params.seed, 0);
+    const gStats = computeStats(gNoise);
+    const uStats = computeStats(uNoise);
+
+    return {
+      n,
+      aStats,
+      nStats,
+      gStats,
+      uStats,
+      aHist: computeHistogram(audioSlice, 28),
+      noisyHist: computeHistogram(noisySlice, 28),
+      gHist: computeHistogram(gNoise, 28),
+      uHist: computeHistogram(uNoise, 28),
+    };
+  }, [activeSamples, mixedAudio.noisy, params.seed]);
+
+  useEffect(() => {
+    setExp2Snapshot({
+      sourceLabel: tab === 'audio-compare' ? recording.name : 'Generated Gaussian N(μ, σ²)',
+      n: tab === 'audio-compare' ? audioCompareData.n : params.sampleSize,
+      mean: tab === 'audio-compare' ? audioCompareData.aStats.mean : data.gStats.mean,
+      variance: tab === 'audio-compare' ? audioCompareData.aStats.variance : data.gStats.variance,
+      stdDev: tab === 'audio-compare' ? audioCompareData.aStats.stdDev : data.gStats.stdDev,
+      rms: tab === 'audio-compare' ? audioCompareData.aStats.rms : data.gStats.rms,
+      power: tab === 'audio-compare' ? audioCompareData.aStats.power : data.gStats.power,
+    });
+  }, [tab, recording.name, audioCompareData, params.sampleSize, data.gStats, setExp2Snapshot]);
 
   const gwData = useMemo(() => {
     const n = 2048;
@@ -240,6 +281,19 @@ export const DistributionsLab: React.FC = () => {
             }`}
           >
             PDFs & Convergence
+          </button>
+          <button
+            role="tab"
+            type="button"
+            aria-selected={tab === 'audio-compare'}
+            onClick={() => setTab('audio-compare')}
+            className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              tab === 'audio-compare'
+                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+            }`}
+          >
+            Audio vs. Noise
           </button>
           <button
             role="tab"
@@ -655,6 +709,146 @@ export const DistributionsLab: React.FC = () => {
           </InsightCallout>
         </div>
       )}
+
+      {tab === 'audio-compare' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <SignalChart
+              title={`Original Audio — Empirical Distribution (${recording.name})`}
+              subtitle={`N = ${audioCompareData.n.toLocaleString()} · No Gaussian PDF assumed for real audio`}
+              xLabel="Amplitude"
+              yLabel="Empirical Density"
+              height={235}
+              precision={3}
+              series={[
+                {
+                  id: 'a-hist',
+                  label: 'Original Audio',
+                  x: audioCompareData.aHist.centers,
+                  y: audioCompareData.aHist.density,
+                  color: SIGNAL_COLORS.original,
+                  type: 'bar',
+                  barWidth: audioCompareData.aHist.binWidth * 0.9,
+                  opacity: 0.72,
+                },
+              ]}
+            />
+            <SignalChart
+              title="Noisy Audio — Empirical Distribution (r[n] = s[n] + w[n])"
+              subtitle="Adding noise broadens peaks and raises tails"
+              xLabel="Amplitude"
+              yLabel="Empirical Density"
+              height={235}
+              precision={3}
+              series={[
+                {
+                  id: 'n-hist',
+                  label: 'Noisy Audio',
+                  x: audioCompareData.noisyHist.centers,
+                  y: audioCompareData.noisyHist.density,
+                  color: SIGNAL_COLORS.received,
+                  type: 'bar',
+                  barWidth: audioCompareData.noisyHist.binWidth * 0.9,
+                  opacity: 0.72,
+                },
+              ]}
+            />
+            <SignalChart
+              title="Matched-Variance Artificial Gaussian Noise"
+              subtitle={`σ² = ${audioCompareData.aStats.variance.toFixed(5)} (bell curve)`}
+              xLabel="Amplitude"
+              yLabel="Density"
+              height={225}
+              precision={3}
+              series={[
+                {
+                  id: 'g-hist',
+                  label: 'Gaussian Noise',
+                  x: audioCompareData.gHist.centers,
+                  y: audioCompareData.gHist.density,
+                  color: SIGNAL_COLORS.noise,
+                  type: 'bar',
+                  barWidth: audioCompareData.gHist.binWidth * 0.9,
+                  opacity: 0.68,
+                },
+              ]}
+            />
+            <SignalChart
+              title="Matched-Variance Artificial Uniform Noise"
+              subtitle={`σ² = ${audioCompareData.aStats.variance.toFixed(5)} (flat rectangular box)`}
+              xLabel="Amplitude"
+              yLabel="Density"
+              height={225}
+              precision={3}
+              series={[
+                {
+                  id: 'u-hist',
+                  label: 'Uniform Noise',
+                  x: audioCompareData.uHist.centers,
+                  y: audioCompareData.uHist.density,
+                  color: SIGNAL_COLORS.filtered,
+                  type: 'bar',
+                  barWidth: audioCompareData.uHist.binWidth * 0.9,
+                  opacity: 0.68,
+                },
+              ]}
+            />
+          </div>
+
+          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden">
+            <div className="px-4 py-2.5 border-b border-slate-100 dark:border-slate-800">
+              <h3 className="text-xs font-semibold text-slate-900 dark:text-white">
+                Complete Statistical Comparison (N = {audioCompareData.n.toLocaleString()} samples)
+              </h3>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs font-mono tabular-nums text-left">
+                <thead className="bg-slate-50 dark:bg-slate-900/60 text-slate-500 dark:text-slate-400">
+                  <tr>
+                    <th className="px-3 py-2 font-sans font-medium">Signal</th>
+                    <th className="px-3 py-2 text-right font-medium">Mean</th>
+                    <th className="px-3 py-2 text-right font-medium">Unbiased Var</th>
+                    <th className="px-3 py-2 text-right font-medium">Std Dev</th>
+                    <th className="px-3 py-2 text-right font-medium">Min</th>
+                    <th className="px-3 py-2 text-right font-medium">Max</th>
+                    <th className="px-3 py-2 text-right font-medium">RMS</th>
+                    <th className="px-3 py-2 text-right font-medium">Power</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {[
+                    { name: 'Original Audio', s: audioCompareData.aStats },
+                    { name: 'Noisy Audio', s: audioCompareData.nStats },
+                    { name: 'Gaussian Noise (matched σ²)', s: audioCompareData.gStats },
+                    { name: 'Uniform Noise (matched σ²)', s: audioCompareData.uStats },
+                  ].map((r) => (
+                    <tr key={r.name}>
+                      <td className="px-3 py-2 font-sans font-medium text-slate-900 dark:text-slate-100">{r.name}</td>
+                      <td className="px-3 py-2 text-right">{r.s.mean.toFixed(5)}</td>
+                      <td className="px-3 py-2 text-right">{r.s.variance.toFixed(5)}</td>
+                      <td className="px-3 py-2 text-right">{r.s.stdDev.toFixed(5)}</td>
+                      <td className="px-3 py-2 text-right">{r.s.min.toFixed(4)}</td>
+                      <td className="px-3 py-2 text-right">{r.s.max.toFixed(4)}</td>
+                      <td className="px-3 py-2 text-right">{r.s.rms.toFixed(5)}</td>
+                      <td className="px-3 py-2 text-right">{r.s.power.toFixed(5)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <TeachingSection
+        testing="How empirical amplitude distributions compare against theoretical Gaussian and Uniform PDFs, and how sample size (100, 1,000, 10,000) affects estimation accuracy."
+        concept="Probability Density Functions, Normalized Histograms, Unbiased Sample Variance (ddof=1) & Law of Large Numbers"
+        equation="μ̂ = (1/N) Σ x[n]   |   s² = (1/(N−1)) Σ (x[n] − μ̂)²   |   ∫ p(x) dx = 1"
+        graphRepresents="Normalized histograms whose total area equals 1. Theoretical PDF curves are overlaid strictly on synthetic distributions, never blindly assumed for real audio."
+        expectedObservation="Increasing N from 100 to 10,000 cuts estimation error by ~10× (1/√N). Real speech and music exhibit sharp silence peaks near zero rather than a flat or Gaussian shape."
+        actualInterpretation={`Active audio (${recording.name}) has RMS ${audioCompareData.aStats.rms.toFixed(4)}, unbiased variance ${audioCompareData.aStats.variance.toFixed(5)}, and range [${audioCompareData.aStats.min.toFixed(3)}, ${audioCompareData.aStats.max.toFixed(3)}].`}
+        application="Characterizing sensor noise floors, setting ADC dynamic range headroom, and verifying noise normality in statistical detectors."
+      />
     </section>
   );
 };
