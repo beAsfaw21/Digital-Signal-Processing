@@ -1,0 +1,6 @@
+{
+  "name": "Discrete-Time Random Signals Lab",
+  "description": "Interactive Chapter 9 DSP learning simulator for autocorrelation, cross-correlation, power spectral density (Welch's method), digital filtering, and statistical noise analysis.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
