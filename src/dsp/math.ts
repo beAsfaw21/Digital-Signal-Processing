@@ -294,17 +294,19 @@ export interface WelchResult {
   segmentCount: number;
   nfft: number;
   segmentLength: number;
+  overlapSamples: number;
 }
 
 /**
  * Welch's method for one-sided Power Spectral Density estimation.
- * Uses a Hann window with 50% overlap and proper energy normalization
+ * Uses a Hann window with configurable overlap and proper energy normalization
  * so that sum(psd) * df approximates the average signal power E{x^2}.
  */
 export function welchPSD(
   signal: readonly number[],
   fs: number,
-  requestedSegmentLength = 128
+  requestedSegmentLength = 128,
+  overlapFraction = 0.5
 ): WelchResult {
   const n = signal.length;
   const safeFs = Math.max(1e-6, fs);
@@ -317,12 +319,15 @@ export function welchPSD(
       segmentCount: 0,
       nfft: 4,
       segmentLength: n,
+      overlapSamples: 0,
     };
   }
 
   const segLen = Math.max(8, Math.min(n, Math.floor(requestedSegmentLength)));
+  const safeOverlapFrac = Math.max(0, Math.min(0.85, overlapFraction));
+  const overlapSamples = Math.min(segLen - 1, Math.floor(segLen * safeOverlapFrac));
   const nfft = nextPow2(segLen);
-  const step = Math.max(1, Math.floor(segLen / 2)); // 50% overlap
+  const step = Math.max(1, segLen - overlapSamples);
   const win = hannWindow(segLen);
 
   let winEnergy = 0;
@@ -386,6 +391,7 @@ export function welchPSD(
     segmentCount,
     nfft,
     segmentLength: segLen,
+    overlapSamples,
   };
 }
 

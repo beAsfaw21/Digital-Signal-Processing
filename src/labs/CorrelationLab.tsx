@@ -18,7 +18,9 @@ import {
 } from '../dsp/math';
 import { SignalChart } from '../components/SignalChart';
 import { SIGNAL_COLORS } from '../components/signalColors';
+import { buildColabInv3 } from '../dsp/colabSnippets';
 import {
+  ColabCodePanel,
   EquationBlock,
   InsightCallout,
   MetricTile,
@@ -121,6 +123,12 @@ export const CorrelationLab: React.FC = () => {
     const rxx = autocorrelation(signal, maxLag, norm);
     const stats = computeStats(signal);
 
+    // Additional comparison autocorrelation curves for AR(1) / White noise
+    const whiteRef = generateGaussianWhite(safeLen, variance, seed);
+    const rxxWhiteRef = autocorrelation(whiteRef, maxLag, norm);
+    const arMidRef = generateAR1(safeLen, 0.5, variance, seed, 'gaussian');
+    const rxxArMidRef = autocorrelation(arMidRef, maxLag, norm);
+
     let theoValues: number[];
     if (signalType === 'white') {
       theoValues = rxx.lags.map((k) => (k === 0 ? variance : 0));
@@ -152,6 +160,8 @@ export const CorrelationLab: React.FC = () => {
       productView: breakdown.products.slice(0, viewN),
       overlapCount: breakdown.overlapCount,
       rxx,
+      rxxWhiteRef,
+      rxxArMidRef,
       theoValues,
       stats,
       activeRxx,
@@ -196,10 +206,10 @@ export const CorrelationLab: React.FC = () => {
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
         <div className="space-y-1">
           <p className="text-xs font-medium text-sky-700 dark:text-sky-400">
-            Simulation A · Correlation Analysis
+            Investigation 3 · Group 9 Random Signals
           </p>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
-            {subMode === 'autocorr' ? 'Autocorrelation Laboratory' : 'Signal Delay Detection Laboratory'}
+            {subMode === 'autocorr' ? 'Autocorrelation Analysis' : 'Signal Delay Detection Laboratory'}
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400 max-w-2xl text-balance">
             {subMode === 'autocorr'
@@ -435,6 +445,17 @@ export const CorrelationLab: React.FC = () => {
                 />
 
                 <SliderControl
+                  id="auto-maxlag"
+                  label="Maximum Lag"
+                  value={autoParams.maxLag}
+                  min={10}
+                  max={60}
+                  step={5}
+                  unit="samples"
+                  onChange={(v) => setAutoParams((p) => ({ ...p, maxLag: v }))}
+                />
+
+                <SliderControl
                   id="auto-seed"
                   label="Random Seed"
                   value={autoParams.seed}
@@ -629,9 +650,36 @@ export const CorrelationLab: React.FC = () => {
                 precision={3}
                 testId="chart-autocorr-rxx"
                 series={[
+                  ...(autoParams.signalType === 'ar1'
+                    ? [
+                        {
+                          id: 'rxx-white-cmp',
+                          label: 'White (a=0)',
+                          x: autoData.rxxWhiteRef.lags,
+                          y: autoData.rxxWhiteRef.values,
+                          color: SIGNAL_COLORS.psdBefore,
+                          dashed: true,
+                          strokeWidth: 1.2,
+                          opacity: 0.75,
+                        },
+                        {
+                          id: 'rxx-armid-cmp',
+                          label: 'AR(1) (a=0.5)',
+                          x: autoData.rxxArMidRef.lags,
+                          y: autoData.rxxArMidRef.values,
+                          color: SIGNAL_COLORS.received,
+                          dashed: true,
+                          strokeWidth: 1.4,
+                          opacity: 0.9,
+                        },
+                      ]
+                    : []),
                   {
                     id: 'rxx-est',
-                    label: 'Estimated Rxx[k]',
+                    label:
+                      autoParams.signalType === 'ar1'
+                        ? `AR(1) (a=${autoParams.arCoeff.toFixed(2)})`
+                        : 'Estimated Rxx[k]',
                     x: autoData.rxx.lags,
                     y: autoData.rxx.values,
                     color: SIGNAL_COLORS.correlation,
@@ -736,6 +784,17 @@ export const CorrelationLab: React.FC = () => {
                   </InsightCallout>
                 </div>
               </div>
+
+              <ColabCodePanel
+                title="Investigation 3: Autocorrelation Analysis"
+                code={buildColabInv3({
+                  n: autoParams.length,
+                  a: autoParams.arCoeff,
+                  variance: autoParams.variance,
+                  maxLag: autoParams.maxLag,
+                  seed: autoParams.seed,
+                })}
+              />
             </div>
           </div>
         </>

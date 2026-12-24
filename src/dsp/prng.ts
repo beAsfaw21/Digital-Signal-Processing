@@ -81,6 +81,35 @@ export function generateUniformWhite(
   return out;
 }
 
+/** Generate a Uniform random signal on [low, high] with reproducible seed. */
+export function generateUniformRange(
+  length: number,
+  low: number,
+  high: number,
+  seed: number
+): number[] {
+  const n = Math.max(1, Math.floor(length));
+  const a = Math.min(low, high - 1e-6);
+  const b = Math.max(high, a + 1e-6);
+  const span = b - a;
+  const rng = new SeededRNG(seed);
+  const out = new Array<number>(n);
+  for (let i = 0; i < n; i++) {
+    out[i] = a + rng.next() * span;
+  }
+  return out;
+}
+
+/** Theoretical mean and variance of Uniform(a, b). */
+export function uniformRangeTheory(low: number, high: number): { mean: number; variance: number } {
+  const a = Math.min(low, high - 1e-6);
+  const b = Math.max(high, a + 1e-6);
+  return {
+    mean: 0.5 * (a + b),
+    variance: ((b - a) * (b - a)) / 12,
+  };
+}
+
 /**
  * Generate an AR(1) correlated random process:
  * x[n] = a * x[n-1] + w[n]

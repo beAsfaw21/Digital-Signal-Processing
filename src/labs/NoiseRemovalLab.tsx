@@ -1,19 +1,25 @@
 import React, { useMemo, useState } from 'react';
 import { ArrowRight } from 'lucide-react';
-import { generateGaussianWhite } from '../dsp/prng';
+import { generateGaussianWhite, generateUniformWhite } from '../dsp/prng';
 import {
   applyFilter,
   applyZeroPhaseFilter,
+  autocorrelation,
+  computeHistogram,
   computeSNRdb,
   computeStats,
   designButterworthLPF,
   designMovingAverage,
   designWindowedSincLPF,
+  gaussianPDF,
+  uniformPDF,
   welchPSD,
 } from '../dsp/math';
+import { buildColabInv5 } from '../dsp/colabSnippets';
 import { SignalChart } from '../components/SignalChart';
 import { SIGNAL_COLORS } from '../components/signalColors';
 import {
+  ColabCodePanel,
   EquationBlock,
   InsightCallout,
   MetricTile,
@@ -23,125 +29,171 @@ import {
 } from '../components/LabUI';
 
 type FilterType = 'sinc' | 'butterworth' | 'moving-average';
-type SignalPreset = 'sine' | 'dual-tone' | 'pulse';
+type NoiseDist = 'gaussian' | 'uniform';
 
-const DEFAULT_COMM = {
-  preset: 'dual-tone' as SignalPreset,
-  noiseVariance: 0.55,
+const DEFAULT_INV5 = {
+  freqHz: 45,
+  amplitude: 1.0,
+  fs: 1000,
+  noiseDist: 'gaussian' as NoiseDist,
+  noiseVariance: 0.6,
+  length: 512,
   filterType: 'sinc' as FilterType,
   cutoffHz: 110,
   order: 24,
   zeroPhase: true,
-  fs: 1000,
-  length: 512,
   seed: 73,
 };
 
 export const NoiseRemovalLab: React.FC = () => {
   const [mode, setMode] = useState<LearningMode>('experiment');
-  const [params, setParams] = useState(DEFAULT_COMM);
+  const [params, setParams] = useState(DEFAULT_INV5);
 
-  const handleReset = () => setParams(DEFAULT_COMM);
+  const handleReset = () => setParams(DEFAULT_INV5);
   const handleNewRealization = () =>
     setParams((p) => ({ ...p, seed: ((p.seed * 1664525 + 1013904223) % 9999) + 1 }));
 
+  const safeCutoff = Math.min(params.cutoffHz, Math.floor(params.fs * 0.45));
+
   const data = useMemo(() => {
-    const { preset, noiseVariance, filterType, cutoffHz, order, zeroPhase, fs, length, seed } =
-      params;
+    const {
+      freqHz,
+      amplitude,
+      fs,
+      noiseDist,
+      noiseVariance,
+      length,
+      filterType,
+      order,
+      zeroPhase,
+      seed,
+    } = params;
+    const fc = Math.max(Math.round(fs * 0.02), safeCutoff);
 
+    // Stage 1: Transmitted signal s[n]
     const nAxis = Array.from({ length }, (_, i) => i);
-    const clean = nAxis.map((n) => {
-      const t = n / fs;
-      if (preset === 'sine') {
-        return Math.sin(2 * Math.PI * 35 * t);
-      }
-      if (preset === 'pulse') {
-        // Smooth raised-cosine baseband pulse sequence
-        const mod = n % 128;
-        if (mod < 40) return 0.9 * Math.sin((Math.PI * mod) / 40);
-        if (mod >= 64 && mod < 104) return -0.9 * Math.sin((Math.PI * (mod - 64)) / 40);
-        return 0;
-      }
-      // Dual-tone message (25 Hz + 65 Hz)
-      return 0.75 * Math.sin(2 * Math.PI * 25 * t) + 0.55 * Math.sin(2 * Math.PI * 65 * t);
-    });
+    const clean = nAxis.map((n) => amplitude * Math.sin((2 * Math.PI * freqHz * n) / fs));
 
-    const noise = generateGaussianWhite(length, noiseVariance, seed);
+    // Stage 2 & 3: Additive noise w[n] and received signal r[n] = s[n] + w[n]
+    const noise =
+      noiseDist === 'uniform'
+        ? generateUniformWhite(length, noiseVariance, seed, 0)
+        : generateGaussianWhite(length, noiseVariance, seed, 0);
     const received = clean.map((s, i) => s + noise[i]);
 
+    // Stage 4, 5, 6, 7: Noise statistical & spectral analysis
+    const noiseStats = computeStats(noise);
+    const noiseHist = computeHistogram(noise, 24);
+    const pdfX: number[] = [];
+    const pdfY: number[] = [];
+    const x0 = noiseHist.centers[0] - noiseHist.binWidth;
+    const x1 = noiseHist.centers[noiseHist.centers.length - 1] + noiseHist.binWidth;
+    for (let i = 0; i <= 80; i++) {
+      const xv = x0 + (i / 80) * (x1 - x0);
+      pdfX.push(xv);
+      pdfY.push(
+        noiseDist === 'uniform'
+          ? uniformPDF(xv, 0, noiseVariance)
+          : gaussianPDF(xv, 0, noiseVariance)
+      );
+    }
+    const noiseRxx = autocorrelation(noise, 20, 'normalized');
+    const noisePsd = welchPSD(noise, fs, Math.min(128, length), 0.5);
+
+    // Stage 8 & 9: Digital filtering & recovery
     const coeffs =
       filterType === 'moving-average'
         ? designMovingAverage(Math.max(2, Math.round(order / 3)))
         : filterType === 'butterworth'
-          ? designButterworthLPF(cutoffHz, fs)
-          : designWindowedSincLPF(order, cutoffHz, fs);
+          ? designButterworthLPF(fc, fs)
+          : designWindowedSincLPF(order, fc, fs);
 
     const recovered = zeroPhase
       ? applyZeroPhaseFilter(received, coeffs)
       : applyFilter(received, coeffs);
 
+    // Stage 10: PSD before and after filtering
+    const psdReceived = welchPSD(received, fs, Math.min(128, length), 0.5);
+    const psdRecovered = welchPSD(recovered, fs, Math.min(128, length), 0.5);
+
+    // Stage 11 & 12: Consistent SNR definition before & after filtering
     const residual = recovered.map((v, i) => v - clean[i]);
+    const pSignal = computeStats(clean).power;
+    const pNoiseIn = noiseStats.power;
+    const pErrorOut = computeStats(residual).power;
     const snrBefore = computeSNRdb(clean, noise);
     const snrAfter = computeSNRdb(clean, residual);
     const snrGain = snrAfter - snrBefore;
 
-    const psdReceived = welchPSD(received, fs, 128);
-    const psdRecovered = welchPSD(recovered, fs, 128);
-    const psdClean = welchPSD(clean, fs, 128);
-
-    const viewLen = Math.min(200, length);
-    const pClean = computeStats(clean).power;
-    const pResidual = computeStats(residual).power;
-
-    // Detect if cutoff is heavily distorting useful signal energy
-    const isDistorting =
-      (filterType !== 'moving-average' && preset === 'dual-tone' && cutoffHz < 72) ||
-      (filterType !== 'moving-average' && preset === 'sine' && cutoffHz < 42);
+    const viewLen = Math.min(180, length);
+    const isDistorting = filterType !== 'moving-average' && fc < freqHz * 1.1;
 
     return {
-      nAxis: nAxis.slice(0, viewLen),
+      nAxisView: nAxis.slice(0, viewLen),
       cleanView: clean.slice(0, viewLen),
       noiseView: noise.slice(0, viewLen),
       receivedView: received.slice(0, viewLen),
       recoveredView: recovered.slice(0, viewLen),
+      noiseStats,
+      noiseHist,
+      pdfX,
+      pdfY,
+      noiseRxx,
+      noisePsd,
+      psdReceived,
+      psdRecovered,
+      coeffs,
+      pSignal,
+      pNoiseIn,
+      pErrorOut,
       snrBefore,
       snrAfter,
       snrGain,
-      psdReceived,
-      psdRecovered,
-      psdClean,
-      coeffs,
-      pClean,
-      pResidual,
+      fc,
       isDistorting,
     };
-  }, [params]);
+  }, [params, safeCutoff]);
+
+  const colabCode = useMemo(
+    () =>
+      buildColabInv5({
+        fs: params.fs,
+        n: params.length,
+        freqHz: params.freqHz,
+        amplitude: params.amplitude,
+        dist: params.noiseDist,
+        noiseVar: params.noiseVariance,
+        filterType: params.filterType,
+        cutoffHz: data.fc,
+        order: params.order,
+        seed: params.seed,
+      }),
+    [params, data.fc]
+  );
 
   return (
     <section className="space-y-5">
-      {/* Header */}
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
         <div className="space-y-1">
           <p className="text-xs font-medium text-sky-700 dark:text-sky-400">
-            Practical Application · Receiver Denoising
+            Investigation 5 · Group 9 Independent Practical Investigation
           </p>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
-            Communication Noise Removal
+            Communication Noise Analysis System
           </h1>
-          <p className="text-sm text-slate-600 dark:text-slate-400 max-w-2xl">
-            Simulate an end-to-end communication channel, apply digital low-pass filters, and quantify the SNR trade-off between noise suppression and signal distortion.
+          <p className="text-sm text-slate-600 dark:text-slate-400 max-w-2xl text-balance">
+            Complete 12-stage simulation characterizing channel noise in time, probability, lag, and frequency domains before recovering the transmitted signal via digital filtering.
           </p>
         </div>
 
-        {/* Clean Signal Pipeline Ribbon */}
         <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300">
           <span>s[n] Tx</span>
           <ArrowRight className="w-3 h-3 text-slate-400" aria-hidden="true" />
-          <span>Channel (+w[n])</span>
+          <span>+w[n]</span>
           <ArrowRight className="w-3 h-3 text-slate-400" aria-hidden="true" />
           <span>r[n] Rx</span>
           <ArrowRight className="w-3 h-3 text-slate-400" aria-hidden="true" />
-          <span className="text-emerald-700 dark:text-emerald-400 font-semibold">Digital Filter</span>
+          <span className="text-emerald-700 dark:text-emerald-400 font-semibold">Filter</span>
           <ArrowRight className="w-3 h-3 text-slate-400" aria-hidden="true" />
           <span>ŷ[n]</span>
         </div>
@@ -157,125 +209,169 @@ export const NoiseRemovalLab: React.FC = () => {
       {mode === 'learn' && (
         <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-3">
           <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-            Signal-to-Noise Ratio & Channel Recovery
+            Consistent SNR Definition & 12-Stage Pipeline
           </h2>
           <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed max-w-4xl">
-            When a transmitted message <span className="font-mono">s[n]</span> travels through a noisy channel, the receiver observes <span className="font-mono">r[n] = s[n] + w[n]</span>. Because the useful message usually occupies a limited low-frequency band while white noise spans the entire Nyquist range, a low-pass filter removes out-of-band noise and boosts SNR.
+            To evaluate a denoising filter fairly, both input and output SNR must use the exact same clean signal power <span className="font-mono">P_s = E&#123;s²[n]&#125;</span> in the numerator. At the input, noise power is <span className="font-mono">E&#123;w²[n]&#125;</span>. At the output, residual error power <span className="font-mono">E&#123;(ŷ[n] − s[n])²&#125;</span> captures both leftover passband noise <em>and</em> any signal attenuation caused by choosing too low a cutoff frequency.
           </p>
           <EquationBlock
-            equation="r[n] = s[n] + w[n]     |     SNR(dB) = 10 · log₁₀( P_signal / P_noise )"
-            pythonCode="snr_out = 10 * np.log10(np.mean(s**2) / np.mean((y_hat - s)**2))"
-            caption="After filtering, we measure the total residual error e[n] = ŷ[n] − s[n], which captures both leftover noise and any distortion introduced by the filter."
+            equation="SNR_in = 10 log₁₀( P_s / E{w²} )    |    SNR_out = 10 log₁₀( P_s / E{(ŷ − s)²} )    |    ΔSNR = SNR_out − SNR_in"
+            pythonCode="snr_out = 10 * np.log10(np.mean(s**2) / np.mean((y - s)**2))"
           />
         </div>
       )}
 
       {mode === 'application' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <InsightCallout title="The Fundamental Engineering Trade-Off">
+          <InsightCallout title="Limitations of Linear Low-Pass Filtering">
             <p>
-              Lowering the filter cutoff removes more broadband noise—raising SNR initially. However, once <span className="font-mono">fc</span> drops below the message’s highest frequency component (try <span className="font-mono">fc &lt; 65 Hz</span> on the Dual-Tone message), the filter attenuates the <em>useful signal itself</em>, causing the residual error <span className="font-mono">ŷ[n] − s[n]</span> to spike and SNR to collapse.
+              <strong>1. In-band noise remains:</strong> Any noise frequency inside the filter passband overlaps the message spectrum and cannot be removed by a static low-pass filter.
+            </p>
+            <p>
+              <strong>2. Stationary model & edge transients:</strong> Real wireless channels experience fading, bursty impulse noise, and phase drift, while finite-length filtering introduces boundary distortion near the start and end of short captures.
             </p>
           </InsightCallout>
-          <InsightCallout title="Causal vs. Zero-Phase Filtering">
+          <InsightCallout title="Possible Improvements for Future Work">
             <p>
-              Real-time receivers must use <strong>causal filters</strong>, which introduce a group delay shifting the waveform rightward (notice the alignment difference in SNR!). Offline processing (audio mastering, biomedical ECG analysis) uses <strong>zero-phase forward-backward filtering</strong> (<span className="font-mono">filtfilt</span>) to keep waveform timing intact.
+              <strong>Optimal Wiener / Matched Filtering:</strong> When the exact signal frequency or pulse shape is known, a narrowband bandpass filter or matched filter removes dramatically more noise than a general low-pass filter.
+            </p>
+            <p>
+              <strong>Adaptive Cancellation (LMS / RLS):</strong> Tracking non-stationary interference dynamically with a reference noise channel outperforms fixed-coefficient filters.
             </p>
           </InsightCallout>
         </div>
       )}
 
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
-        <aside className="xl:col-span-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 space-y-5">
-          <div className="space-y-2">
-            <label className="block text-xs font-semibold text-slate-900 dark:text-slate-100">
-              Transmitted Message s[n]
-            </label>
-            <select
-              value={params.preset}
-              aria-label="Transmitted message preset"
-              onChange={(e) => setParams((p) => ({ ...p, preset: e.target.value as SignalPreset }))}
-              className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100"
-            >
-              <option value="dual-tone">Dual-Tone (25 Hz + 65 Hz)</option>
-              <option value="sine">Single Tone (35 Hz)</option>
-              <option value="pulse">Baseband Data Pulses</option>
-            </select>
+        {/* Control Panel */}
+        <aside className="xl:col-span-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 space-y-4">
+          <div className="space-y-3">
+            <div className="text-xs font-semibold text-slate-900 dark:text-white">
+              Transmitted Signal s[n]
+            </div>
+            <SliderControl
+              id="i5-freq"
+              label="Signal Frequency (f₀)"
+              value={params.freqHz}
+              min={15}
+              max={Math.min(250, Math.floor(params.fs * 0.4))}
+              step={5}
+              unit="Hz"
+              onChange={(v) => setParams((p) => ({ ...p, freqHz: v }))}
+            />
+            <SliderControl
+              id="i5-amp"
+              label="Signal Amplitude (A)"
+              value={params.amplitude}
+              min={0.25}
+              max={2.5}
+              step={0.25}
+              format={(v) => v.toFixed(2)}
+              onChange={(v) => setParams((p) => ({ ...p, amplitude: v }))}
+            />
+            <SliderControl
+              id="i5-fs"
+              label="Sampling Freq (fs)"
+              value={params.fs}
+              min={400}
+              max={2000}
+              step={200}
+              unit="Hz"
+              onChange={(v) => setParams((p) => ({ ...p, fs: v }))}
+            />
+            <SliderControl
+              id="i5-len"
+              label="Number of Samples (N)"
+              value={params.length}
+              min={128}
+              max={2048}
+              step={128}
+              unit="samples"
+              onChange={(v) => setParams((p) => ({ ...p, length: v }))}
+            />
           </div>
 
-          <div className="space-y-2">
-            <label className="block text-xs font-semibold text-slate-900 dark:text-slate-100">
-              Receiver Filter
-            </label>
-            <div className="grid grid-cols-1 gap-1.5">
-              {[
-                { id: 'sinc', label: 'FIR Windowed-Sinc LPF', sub: 'Sharp linear-phase cutoff' },
-                { id: 'butterworth', label: 'Butterworth IIR LPF', sub: 'Smooth 2nd-order roll-off' },
-                { id: 'moving-average', label: 'Moving Average FIR', sub: 'Simple boxcar smoother' },
-              ].map((opt) => (
+          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-3">
+            <div className="text-xs font-semibold text-slate-900 dark:text-white">
+              Channel Noise w[n]
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              {(['gaussian', 'uniform'] as const).map((dist) => (
                 <button
-                  key={opt.id}
+                  key={dist}
                   type="button"
-                  onClick={() => setParams((p) => ({ ...p, filterType: opt.id as FilterType }))}
-                  className={`text-left px-3 py-2 rounded-md border text-xs transition-colors cursor-pointer ${
-                    params.filterType === opt.id
-                      ? 'border-sky-500 bg-sky-50 dark:bg-sky-950/40 text-sky-900 dark:text-sky-200 font-semibold'
-                      : 'border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                  onClick={() => setParams((p) => ({ ...p, noiseDist: dist }))}
+                  className={`py-1.5 text-xs font-semibold rounded-md border transition-colors cursor-pointer capitalize ${
+                    params.noiseDist === dist
+                      ? 'border-sky-500 bg-sky-50 dark:bg-sky-950/40 text-sky-900 dark:text-sky-200'
+                      : 'border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
                   }`}
                 >
-                  <div>{opt.label}</div>
-                  <div className="text-[10px] font-normal text-slate-500 dark:text-slate-400 mt-0.5">
-                    {opt.sub}
-                  </div>
+                  {dist}
                 </button>
               ))}
             </div>
-          </div>
-
-          <div className="space-y-4 pt-3 border-t border-slate-100 dark:border-slate-800">
             <SliderControl
-              id="nr-noise"
+              id="i5-nvar"
               label="Noise Variance (σ_w²)"
               value={params.noiseVariance}
               min={0.05}
-              max={2.5}
+              max={3.0}
               step={0.05}
               format={(v) => v.toFixed(2)}
               onChange={(v) => setParams((p) => ({ ...p, noiseVariance: v }))}
             />
+          </div>
+
+          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-3">
+            <div className="text-xs font-semibold text-slate-900 dark:text-white">
+              Digital Filter
+            </div>
+            <select
+              aria-label="Receiver filter type"
+              value={params.filterType}
+              onChange={(e) =>
+                setParams((p) => ({ ...p, filterType: e.target.value as FilterType }))
+              }
+              className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100"
+            >
+              <option value="sinc">FIR Windowed-Sinc LPF</option>
+              <option value="butterworth">Butterworth IIR LPF</option>
+              <option value="moving-average">Moving Average FIR</option>
+            </select>
 
             {params.filterType !== 'moving-average' && (
               <SliderControl
-                id="nr-fc"
+                id="i5-fc"
                 label="Cutoff Frequency (fc)"
-                value={params.cutoffHz}
-                min={20}
-                max={400}
+                value={data.fc}
+                min={Math.round(params.fs * 0.02)}
+                max={Math.round(params.fs * 0.45)}
                 step={5}
                 unit="Hz"
                 onChange={(v) => setParams((p) => ({ ...p, cutoffHz: v }))}
                 helper={
                   data.isDistorting
-                    ? 'Warning: cutoff is clipping the transmitted signal band.'
-                    : 'Choose slightly above highest signal frequency.'
+                    ? 'Warning: fc cuts below/near signal f₀.'
+                    : `Signal tone is at ${params.freqHz} Hz.`
                 }
               />
             )}
 
             {params.filterType !== 'butterworth' && (
               <SliderControl
-                id="nr-order"
-                label={params.filterType === 'moving-average' ? 'Smoothing Strength' : 'FIR Order (M)'}
+                id="i5-order"
+                label="Filter Order (M)"
                 value={params.order}
                 min={6}
                 max={48}
                 step={2}
-                unit={params.filterType === 'moving-average' ? 'scale' : 'taps'}
+                unit="taps"
                 onChange={(v) => setParams((p) => ({ ...p, order: v }))}
               />
             )}
 
-            <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer pt-1">
+            <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
               <input
                 type="checkbox"
                 checked={params.zeroPhase}
@@ -287,80 +383,81 @@ export const NoiseRemovalLab: React.FC = () => {
           </div>
         </aside>
 
-        {/* Graphs & Metrics */}
+        {/* All 12 Stages */}
         <div className="xl:col-span-9 space-y-4">
+          {/* SNR & Noise Stats Summary */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <MetricTile
               label="SNR Before Filtering"
               value={data.snrBefore.toFixed(2)}
               unit="dB"
-              sublabel="10·log₁₀(Ps/Pw)"
+              sublabel={`Ps=${data.pSignal.toFixed(3)} / Pw=${data.pNoiseIn.toFixed(3)}`}
             />
             <MetricTile
               label="SNR After Filtering"
               value={data.snrAfter.toFixed(2)}
               unit="dB"
-              sublabel={data.coeffs.label}
+              sublabel={`Residual P=${data.pErrorOut.toFixed(4)} V²`}
               tone={data.snrAfter > data.snrBefore ? 'positive' : 'warning'}
             />
             <MetricTile
-              label="Net SNR Gain"
+              label="SNR Improvement (ΔSNR)"
               value={`${data.snrGain >= 0 ? '+' : ''}${data.snrGain.toFixed(2)}`}
               unit="dB"
-              sublabel={data.snrGain >= 0 ? 'Noise suppressed' : 'Distortion dominated'}
+              sublabel={data.snrGain >= 0 ? 'Signal improved' : 'Distortion dominated'}
               tone={data.snrGain >= 0 ? 'accent' : 'warning'}
             />
             <MetricTile
-              label="Residual Error Power"
-              value={data.pResidual.toFixed(4)}
-              unit="V²"
-              sublabel={`vs Tx power ${data.pClean.toFixed(3)} V²`}
+              label={`Noise Mean / Var (${params.noiseDist})`}
+              value={data.noiseStats.mean.toFixed(3)}
+              sublabel={`Unbiased s² = ${data.noiseStats.variance.toFixed(3)} (target ${params.noiseVariance.toFixed(2)})`}
             />
           </div>
 
+          {/* Stages 1–3: Time-Domain Channel Signals */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <SignalChart
-              title="1. Original Transmitted s[n] & Noise w[n]"
-              subtitle="Clean message compared against additive channel noise"
+              title="Stages 1–2. Transmitted s[n] & Noise w[n]"
+              subtitle={`f₀ = ${params.freqHz} Hz, A = ${params.amplitude.toFixed(2)}, ${params.noiseDist} noise`}
               xLabel="Sample index n"
               yLabel="Amplitude"
-              height={220}
+              height={210}
               precision={3}
-              testId="chart-nr-tx-noise"
+              testId="chart-i5-tx"
               series={[
                 {
-                  id: 'noise',
+                  id: 'i5-w',
                   label: 'Noise w[n]',
-                  x: data.nAxis,
+                  x: data.nAxisView,
                   y: data.noiseView,
                   color: SIGNAL_COLORS.noise,
                   strokeWidth: 1.0,
                   opacity: 0.55,
                 },
                 {
-                  id: 'clean',
+                  id: 'i5-s',
                   label: 'Tx s[n]',
-                  x: data.nAxis,
+                  x: data.nAxisView,
                   y: data.cleanView,
                   color: SIGNAL_COLORS.original,
-                  strokeWidth: 2,
+                  strokeWidth: 1.9,
                 },
               ]}
             />
 
             <SignalChart
-              title="2. Received Noisy Signal r[n] = s[n] + w[n]"
-              subtitle="What arrives at the receiver front end before filtering"
+              title="Stage 3. Received Noisy Signal r[n] = s[n] + w[n]"
+              subtitle="Input entering the receiver digital filter"
               xLabel="Sample index n"
               yLabel="Amplitude"
-              height={220}
+              height={210}
               precision={3}
-              testId="chart-nr-rx"
+              testId="chart-i5-rx"
               series={[
                 {
-                  id: 'rx',
+                  id: 'i5-r',
                   label: 'Received r[n]',
-                  x: data.nAxis,
+                  x: data.nAxisView,
                   y: data.receivedView,
                   color: SIGNAL_COLORS.received,
                   strokeWidth: 1.4,
@@ -369,33 +466,104 @@ export const NoiseRemovalLab: React.FC = () => {
             />
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {/* Stages 4–7: Noise Characterization */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <SignalChart
-              title="3. Filtered Output ŷ[n] vs. Original s[n]"
-              subtitle={
-                params.zeroPhase
-                  ? 'Zero-phase aligned recovery overlaid on transmitted signal'
-                  : 'Causal output showing group delay phase shift'
-              }
-              xLabel="Sample index n"
-              yLabel="Amplitude"
-              height={245}
-              precision={3}
-              testId="chart-nr-recovered"
+              title="Stage 5. Noise Histogram"
+              subtitle={`Empirical vs. ${params.noiseDist} PDF`}
+              xLabel="Noise value"
+              yLabel="Density"
+              height={195}
+              precision={2}
+              testId="chart-i5-hist"
               series={[
                 {
-                  id: 'orig-ref',
-                  label: 'Original s[n]',
-                  x: data.nAxis,
+                  id: 'nh',
+                  label: 'Histogram',
+                  x: data.noiseHist.centers,
+                  y: data.noiseHist.density,
+                  color: SIGNAL_COLORS.histogram,
+                  type: 'bar',
+                  barWidth: data.noiseHist.binWidth * 0.88,
+                  opacity: 0.65,
+                },
+                {
+                  id: 'np',
+                  label: 'PDF',
+                  x: data.pdfX,
+                  y: data.pdfY,
+                  color: SIGNAL_COLORS.pdfCurve,
+                  strokeWidth: 1.6,
+                },
+              ]}
+            />
+
+            <SignalChart
+              title="Stage 6. Noise Autocorrelation"
+              subtitle="Normalized Rww[k] ≈ δ[k]"
+              xLabel="Lag k"
+              yLabel="ρww[k]"
+              height={195}
+              precision={2}
+              testId="chart-i5-rxx"
+              series={[
+                {
+                  id: 'nr',
+                  label: 'ρww[k]',
+                  x: data.noiseRxx.lags,
+                  y: data.noiseRxx.values,
+                  color: SIGNAL_COLORS.correlation,
+                  type: 'stem',
+                },
+              ]}
+            />
+
+            <SignalChart
+              title="Stage 7. Noise PSD (Welch)"
+              subtitle="Flat broadband spectrum"
+              xLabel="Freq (Hz)"
+              yLabel="PSD (V²/Hz)"
+              height={195}
+              precision={4}
+              testId="chart-i5-npsd"
+              series={[
+                {
+                  id: 'npd',
+                  label: 'Noise PSD',
+                  x: data.noisePsd.frequencies,
+                  y: data.noisePsd.psd,
+                  color: SIGNAL_COLORS.noise,
+                  type: 'area',
+                  strokeWidth: 1.6,
+                },
+              ]}
+            />
+          </div>
+
+          {/* Stages 8–10: Recovery & PSD Comparison */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <SignalChart
+              title="Stages 8–9. Filtered Output ŷ[n] vs. Clean s[n]"
+              subtitle={data.coeffs.label}
+              xLabel="Sample index n"
+              yLabel="Amplitude"
+              height={235}
+              precision={3}
+              testId="chart-i5-rec"
+              series={[
+                {
+                  id: 'rec-s',
+                  label: 'Clean s[n]',
+                  x: data.nAxisView,
                   y: data.cleanView,
                   color: SIGNAL_COLORS.original,
                   dashed: true,
                   strokeWidth: 1.6,
                 },
                 {
-                  id: 'filtered',
-                  label: 'Recovered ŷ[n]',
-                  x: data.nAxis,
+                  id: 'rec-y',
+                  label: 'Filtered ŷ[n]',
+                  x: data.nAxisView,
                   y: data.recoveredView,
                   color: SIGNAL_COLORS.filtered,
                   strokeWidth: 2,
@@ -404,68 +572,60 @@ export const NoiseRemovalLab: React.FC = () => {
             />
 
             <SignalChart
-              title="4. PSD Before & After Filtering"
-              subtitle="Message peaks stay preserved while out-of-band noise drops"
+              title="Stage 10. PSD Before & After Filtering"
+              subtitle="High-frequency noise drops while tone peak stays intact"
               xLabel="Frequency (Hz)"
               yLabel="PSD (dB/Hz)"
-              height={245}
-              precision={2}
-              xUnit="Hz"
-              yUnit="dB/Hz"
-              yDomain={[-60, 0]}
+              height={235}
+              precision={1}
+              yDomain={[-60, 5]}
               showZeroLine={false}
-              testId="chart-nr-psd"
+              testId="chart-i5-psd-cmp"
               series={[
                 {
-                  id: 'psd-rx',
-                  label: 'Received r[n]',
+                  id: 'p-rx',
+                  label: 'Before (r[n])',
                   x: data.psdReceived.frequencies,
                   y: data.psdReceived.psdDb.map((v) => Math.max(-60, v)),
                   color: SIGNAL_COLORS.received,
                   strokeWidth: 1.5,
-                  opacity: 0.85,
                 },
                 {
-                  id: 'psd-out',
-                  label: 'Filtered ŷ[n]',
+                  id: 'p-out',
+                  label: 'After (ŷ[n])',
                   x: data.psdRecovered.frequencies,
                   y: data.psdRecovered.psdDb.map((v) => Math.max(-60, v)),
                   color: SIGNAL_COLORS.filtered,
                   strokeWidth: 2,
                 },
-                {
-                  id: 'psd-s',
-                  label: 'Clean s[n]',
-                  x: data.psdClean.frequencies,
-                  y: data.psdClean.psdDb.map((v) => Math.max(-60, v)),
-                  color: SIGNAL_COLORS.original,
-                  dashed: true,
-                  strokeWidth: 1.3,
-                  opacity: 0.8,
-                },
               ]}
-              markers={
-                params.filterType !== 'moving-average'
-                  ? [
-                      {
-                        x: params.cutoffHz,
-                        label: `fc=${params.cutoffHz}`,
-                        color: SIGNAL_COLORS.noise,
-                        dashed: true,
-                      },
-                    ]
-                  : []
-              }
+              markers={[
+                { x: params.freqHz, label: `f₀=${params.freqHz}`, color: SIGNAL_COLORS.original, dashed: true },
+                ...(params.filterType !== 'moving-average'
+                  ? [{ x: data.fc, label: `fc=${data.fc}`, color: SIGNAL_COLORS.noise, dashed: true }]
+                  : []),
+              ]}
             />
           </div>
 
-          <InsightCallout title="Noise Reduction vs. Signal Preservation">
-            <p>
-              {data.isDistorting
-                ? `Your cutoff (${params.cutoffHz} Hz) is cutting into the transmitted signal bandwidth. Although the waveform looks smooth, important message energy is lost—raising residual error and lowering SNR.`
-                : `With ${data.coeffs.label}, out-of-band noise above the message spectrum is suppressed for a net gain of ${data.snrGain >= 0 ? '+' : ''}${data.snrGain.toFixed(2)} dB. Notice on the PSD plot that noise inside the message passband cannot be separated by a linear frequency filter alone.`}
-            </p>
-          </InsightCallout>
+          {/* Engineering Assessment, Limitations & Improvements */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <InsightCallout title="Does Filtering Improve the Signal?">
+              <p>
+                {data.isDistorting
+                  ? `Poor filter selection detected: cutoff (${data.fc} Hz) attenuates the useful ${params.freqHz} Hz tone itself! Even though high-frequency noise disappears, residual error rises and net SNR gain is ${data.snrGain >= 0 ? '+' : ''}${data.snrGain.toFixed(2)} dB.`
+                  : `Yes. ${data.coeffs.label} preserves the ${params.freqHz} Hz message while cutting out-of-band noise for a net gain of ${data.snrGain >= 0 ? '+' : ''}${data.snrGain.toFixed(2)} dB (${data.snrBefore.toFixed(2)} dB → ${data.snrAfter.toFixed(2)} dB).`}
+              </p>
+            </InsightCallout>
+            <InsightCallout title="Limitations & Possible Improvement">
+              <p>
+                <strong>Limitation:</strong> A static low-pass filter leaves all passband noise (0 to {data.fc} Hz) untouched and assumes stationary noise.
+                {' '}<strong>Improvement:</strong> Replacing the LPF with a narrowband bandpass filter centered on {params.freqHz} Hz, a matched filter, or an adaptive LMS noise canceler further increases SNR.
+              </p>
+            </InsightCallout>
+          </div>
+
+          <ColabCodePanel title="Investigation 5: 12-Stage Noise Analysis" code={colabCode} />
         </div>
       </div>
     </section>

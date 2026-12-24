@@ -13,7 +13,9 @@ import {
 } from '../dsp/math';
 import { SignalChart } from '../components/SignalChart';
 import { SIGNAL_COLORS } from '../components/signalColors';
+import { buildColabInv4 } from '../dsp/colabSnippets';
 import {
+  ColabCodePanel,
   EquationBlock,
   InsightCallout,
   MetricTile,
@@ -22,10 +24,10 @@ import {
   type LearningMode,
 } from '../components/LabUI';
 
-type PsdScenario = 'white' | 'ar1' | 'filtered';
+type PsdScenario = 'white' | 'ar1' | 'compare' | 'filtered';
 
 const DEFAULT_PSD = {
-  scenario: 'filtered' as PsdScenario,
+  scenario: 'compare' as PsdScenario,
   fs: 1000,
   variance: 1.5,
   length: 2048,
@@ -33,6 +35,7 @@ const DEFAULT_PSD = {
   cutoffHz: 140,
   filterOrder: 24,
   segmentLength: 256,
+  overlapPct: 50,
   scaleDb: false,
   seed: 42,
 };
@@ -48,17 +51,33 @@ export const PsdLab: React.FC = () => {
   const safeCutoff = Math.min(params.cutoffHz, Math.floor(params.fs * 0.45));
 
   const data = useMemo(() => {
-    const { scenario, fs, variance, length, arCoeff, filterOrder, segmentLength, seed } = params;
+    const {
+      scenario,
+      fs,
+      variance,
+      length,
+      arCoeff,
+      filterOrder,
+      segmentLength,
+      overlapPct,
+      seed,
+    } = params;
     const fc = Math.max(Math.round(fs * 0.02), Math.min(Math.round(fs * 0.45), safeCutoff));
     const maxLag = 24;
+    const overlapFrac = overlapPct / 100;
 
     const rawWhite = generateGaussianWhite(length, variance, seed);
     let primarySignal = rawWhite;
-    let secondarySignal: number[] | null = null; // Unfiltered white for comparison
+    let secondarySignal: number[] | null = null;
+    let midArSignal: number[] | null = null;
     let filterLabel = '';
 
     if (scenario === 'ar1') {
       primarySignal = generateAR1(length, arCoeff, variance, seed, 'gaussian');
+    } else if (scenario === 'compare') {
+      primarySignal = generateAR1(length, arCoeff, variance, seed, 'gaussian');
+      midArSignal = generateAR1(length, 0.45, variance, seed + 1, 'gaussian');
+      secondarySignal = rawWhite;
     } else if (scenario === 'filtered') {
       const lpf = designWindowedSincLPF(filterOrder, fc, fs);
       filterLabel = lpf.label;
@@ -66,15 +85,18 @@ export const PsdLab: React.FC = () => {
       primarySignal = applyZeroPhaseFilter(rawWhite, lpf);
     }
 
-    const psdMain = welchPSD(primarySignal, fs, Math.min(segmentLength, length));
+    const psdMain = welchPSD(primarySignal, fs, Math.min(segmentLength, length), overlapFrac);
     const psdBefore = secondarySignal
-      ? welchPSD(secondarySignal, fs, Math.min(segmentLength, length))
+      ? welchPSD(secondarySignal, fs, Math.min(segmentLength, length), overlapFrac)
+      : null;
+    const psdMidAr = midArSignal
+      ? welchPSD(midArSignal, fs, Math.min(segmentLength, length), overlapFrac)
       : null;
 
     let theoPsd: number[];
     if (scenario === 'white') {
       theoPsd = theoreticalWhitePSD(psdMain.frequencies, variance, fs);
-    } else if (scenario === 'ar1') {
+    } else if (scenario === 'ar1' || scenario === 'compare') {
       theoPsd = theoreticalAR1PSD(psdMain.frequencies, arCoeff, variance, fs);
     } else {
       const lpf = designWindowedSincLPF(filterOrder, fc, fs);
@@ -86,7 +108,7 @@ export const PsdLab: React.FC = () => {
     const rxxMain = autocorrelation(primarySignal, maxLag, 'biased');
     const rxxBefore = secondarySignal ? autocorrelation(secondarySignal, maxLag, 'biased') : null;
     const rxxTheo =
-      scenario === 'ar1'
+      scenario === 'ar1' || scenario === 'compare'
         ? theoreticalAR1Rxx(rxxMain.lags, arCoeff, variance)
         : scenario === 'white'
           ? rxxMain.lags.map((k) => (k === 0 ? variance : 0))
@@ -108,8 +130,10 @@ export const PsdLab: React.FC = () => {
       secondaryView: secondarySignal ? secondarySignal.slice(0, displayLen) : null,
       psdMain,
       psdBefore,
+      psdMidAr,
       psdMainY: params.scaleDb ? psdMain.psdDb : psdMain.psd,
       psdBeforeY: psdBefore ? (params.scaleDb ? psdBefore.psdDb : psdBefore.psd) : null,
+      psdMidArY: psdMidAr ? (params.scaleDb ? psdMidAr.psdDb : psdMidAr.psd) : null,
       theoPsdY: params.scaleDb ? toDb(theoPsd) : theoPsd,
       rxxMain,
       rxxBefore,
@@ -128,13 +152,13 @@ export const PsdLab: React.FC = () => {
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
         <div className="space-y-1">
           <p className="text-xs font-medium text-sky-700 dark:text-sky-400">
-            Simulation B · Spectral Analysis
+            Investigation 4 · Group 9 Random Signals
           </p>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
-            Power Spectral Density Laboratory
+            Power Spectral Density
           </h1>
-          <p className="text-sm text-slate-600 dark:text-slate-400 max-w-2xl">
-            Explore how random signal power is distributed across frequency using Welch’s method and verify the Wiener–Khinchin link to autocorrelation.
+          <p className="text-sm text-slate-600 dark:text-slate-400 max-w-2xl text-balance">
+            Estimate PSD with Welch’s method, compare white noise against multiple AR(1) correlation coefficients, and verify the Wiener–Khinchin theorem.
           </p>
         </div>
 
@@ -229,8 +253,9 @@ export const PsdLab: React.FC = () => {
             </label>
             <div className="grid grid-cols-1 gap-1.5">
               {[
+                { id: 'compare', label: 'Compare White vs. AR(1)', sub: 'a=0, a=0.45, and custom a' },
                 { id: 'white', label: 'White Noise', sub: 'Flat theoretical PSD' },
-                { id: 'ar1', label: 'Correlated AR(1) Noise', sub: 'Colored spectrum' },
+                { id: 'ar1', label: 'Correlated AR(1) Noise', sub: 'Single colored spectrum' },
                 { id: 'filtered', label: 'Low-Pass Filtered White Noise', sub: 'Before vs after overlay' },
               ].map((opt) => (
                 <button
@@ -287,7 +312,7 @@ export const PsdLab: React.FC = () => {
               onChange={(v) => setParams((p) => ({ ...p, length: v }))}
             />
 
-            {params.scenario === 'ar1' && (
+            {(params.scenario === 'ar1' || params.scenario === 'compare') && (
               <SliderControl
                 id="psd-ar"
                 label="AR(1) Coefficient (a)"
@@ -336,7 +361,19 @@ export const PsdLab: React.FC = () => {
               step={32}
               unit="samples"
               onChange={(v) => setParams((p) => ({ ...p, segmentLength: v }))}
-              helper={`Averages ${data.psdMain.segmentCount} overlapping segments (Δf = ${(params.fs / data.psdMain.nfft).toFixed(1)} Hz)`}
+              helper={`Averages ${data.psdMain.segmentCount} segments (Δf = ${(params.fs / data.psdMain.nfft).toFixed(1)} Hz)`}
+            />
+
+            <SliderControl
+              id="psd-overlap"
+              label="Welch Overlap"
+              value={params.overlapPct}
+              min={0}
+              max={75}
+              step={25}
+              unit="%"
+              onChange={(v) => setParams((p) => ({ ...p, overlapPct: v }))}
+              helper={`noverlap = ${data.psdMain.overlapSamples} samples`}
             />
           </div>
         </aside>
@@ -406,18 +443,35 @@ export const PsdLab: React.FC = () => {
                 ? [
                     {
                       id: 'psd-before',
-                      label: 'Before Filtering (White)',
+                      label: params.scenario === 'compare' ? 'White Noise (a=0)' : 'Before Filtering (White)',
                       x: data.psdBefore.frequencies,
                       y: data.psdBeforeY,
                       color: SIGNAL_COLORS.psdBefore,
                       strokeWidth: 1.4,
-                      opacity: 0.75,
+                      opacity: 0.78,
+                    },
+                  ]
+                : []),
+              ...(data.psdMidAr && data.psdMidArY
+                ? [
+                    {
+                      id: 'psd-midar',
+                      label: 'AR(1) (a=0.45)',
+                      x: data.psdMidAr.frequencies,
+                      y: data.psdMidArY,
+                      color: SIGNAL_COLORS.received,
+                      strokeWidth: 1.7,
                     },
                   ]
                 : []),
               {
                 id: 'psd-main',
-                label: params.scenario === 'filtered' ? 'After LPF (Welch)' : 'Welch PSD Estimate',
+                label:
+                  params.scenario === 'filtered'
+                    ? 'After LPF (Welch)'
+                    : params.scenario === 'compare' || params.scenario === 'ar1'
+                      ? `AR(1) (a=${params.arCoeff.toFixed(2)})`
+                      : 'Welch PSD Estimate',
                 x: data.psdMain.frequencies,
                 y: data.psdMainY,
                 color: SIGNAL_COLORS.psdAfter,
@@ -530,9 +584,9 @@ export const PsdLab: React.FC = () => {
                 White noise spreads its energy evenly from 0 Hz up to the Nyquist frequency ({params.fs / 2} Hz). The Welch estimate fluctuates around the theoretical flat line <span className="font-mono">2σ²/fs = {((2 * params.variance) / params.fs).toFixed(5)} V²/Hz</span>. Decreasing the Welch segment length averages more segments, making the curve flatter.
               </p>
             )}
-            {params.scenario === 'ar1' && (
+            {(params.scenario === 'ar1' || params.scenario === 'compare') && (
               <p>
-                Correlated AR(1) noise acts like a single-pole recursive filter applied to white noise. Positive <span className="font-mono">a = {params.arCoeff.toFixed(2)}</span> concentrates energy at low frequencies; negative <span className="font-mono">a</span> concentrates energy near the Nyquist frequency.
+                Correlated AR(1) noise acts like a single-pole recursive filter applied to white noise. Positive <span className="font-mono">a = {params.arCoeff.toFixed(2)}</span> concentrates energy at low frequencies; negative <span className="font-mono">a</span> concentrates energy near the Nyquist frequency. Compare the Welch curve directly against the flat white noise floor (<span className="font-mono">a = 0</span>) and <span className="font-mono">a = 0.45</span>.
               </p>
             )}
             {params.scenario === 'filtered' && (
@@ -541,6 +595,19 @@ export const PsdLab: React.FC = () => {
               </p>
             )}
           </InsightCallout>
+
+          <ColabCodePanel
+            title="Investigation 4: Power Spectral Density (scipy.signal.welch)"
+            code={buildColabInv4({
+              fs: params.fs,
+              n: params.length,
+              a: params.arCoeff,
+              variance: params.variance,
+              segLen: params.segmentLength,
+              overlapPct: params.overlapPct,
+              seed: params.seed,
+            })}
+          />
         </div>
       </div>
     </section>

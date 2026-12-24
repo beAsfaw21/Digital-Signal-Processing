@@ -138,3 +138,15 @@ test('Histogram density integrates to approximately 1', () => {
   const integral = hist.density.reduce((acc, d) => acc + d * hist.binWidth, 0);
   assert.ok(Math.abs(integral - 1.0) < 0.01);
 });
+
+test('Welch PSD supports configurable overlap fraction and reports segment counts accurately', () => {
+  const w = generateGaussianWhite(1024, 1.0, 55);
+  const p0 = welchPSD(w, 1000, 128, 0);
+  const p50 = welchPSD(w, 1000, 128, 0.5);
+  const p75 = welchPSD(w, 1000, 128, 0.75);
+  assert.equal(p0.overlapSamples, 0);
+  assert.equal(p50.overlapSamples, 64);
+  assert.equal(p75.overlapSamples, 96);
+  assert.ok(p75.segmentCount > p50.segmentCount);
+  assert.ok(p50.segmentCount > p0.segmentCount);
+});
