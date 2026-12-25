@@ -4,6 +4,8 @@ import { SignalChart } from '../components/SignalChart';
 import { ColabCodePanel, MetricTile, SliderControl } from '../components/LabUI';
 import { ExperimentGuide } from '../components/ExperimentGuide';
 import { SIGNAL_COLORS } from '../components/signalColors';
+import { AnimationControlsBar, usePlaybackAnimation } from '../components/AnimationControls';
+import { computePaddedBounds, progressToCount, slicePrefix } from '../dsp/animation';
 import { computeNonNegativeAutocorr, generateAR1Stationary } from '../dsp/radarMath';
 import { lagProductBreakdown } from '../dsp/math';
 import { EXP3_COLAB_CODE } from '../dsp/colabSnippets';
@@ -96,6 +98,39 @@ export const CourseExp3Autocorrelation: React.FC = () => {
       ],
     };
   }, [length, arCoeff, noiseVar, maxLag, shiftLag, mode, seed]);
+
+  const anim = usePlaybackAnimation({
+    durationSec: 7,
+    resetKey: `${length}-${arCoeff}-${noiseVar}-${maxLag}-${mode}-${seed}`,
+    defaultMode: 'static',
+  });
+
+  const bounds = useMemo(() => {
+    const xLag: [number, number] = [0, Math.max(1, maxLag)];
+    const yLag = computePaddedBounds(
+      [data.whiteVals, data.midVals, data.adjVals, data.theoVals],
+      { includeZero: true }
+    );
+    const xShift: [number, number] = [0, Math.max(1, data.sliceIdx.length - 1)];
+    const yShift = computePaddedBounds([data.slice]);
+    return { xLag, yLag, xShift, yShift };
+  }, [data, maxLag]);
+
+  const isAnim = anim.mode === 'animation';
+  const visibleLagsCount = isAnim ? progressToCount(anim.progress, data.lags.length, 1) : data.lags.length;
+  const activeLag = Math.max(0, visibleLagsCount - 1);
+  const plotLags = isAnim ? slicePrefix(data.lags, visibleLagsCount) : data.lags;
+  const plotWhite = isAnim ? slicePrefix(data.whiteVals, visibleLagsCount) : data.whiteVals;
+  const plotMid = isAnim ? slicePrefix(data.midVals, visibleLagsCount) : data.midVals;
+  const plotAdj = isAnim ? slicePrefix(data.adjVals, visibleLagsCount) : data.adjVals;
+
+  const effectiveShiftLag = isAnim ? Math.min(activeLag, 20) : shiftLag;
+  const activeBreakdown = useMemo(
+    () => (isAnim ? lagProductBreakdown(data.slice, effectiveShiftLag) : null),
+    [isAnim, data.slice, effectiveShiftLag]
+  );
+  const plotDelayed = activeBreakdown ? activeBreakdown.delayed : data.delayed;
+  const animCursor = isAnim ? { x: activeLag, label: `k = ${activeLag}` } : null;
 
   const handleReset = () => {
     setLength(DEFAULTS.length);
@@ -238,12 +273,32 @@ export const CourseExp3Autocorrelation: React.FC = () => {
               step={1}
               unit="samples"
               onChange={setShiftLag}
-              helper={`Overlap: ${data.shiftOverlap} samples · Slice R̂[${shiftLag}] = ${data.shiftRxx.toFixed(3)}`}
+              helper={
+                isAnim
+                  ? `Animation drives shift plot at k = ${effectiveShiftLag} (slider sets Static View)`
+                  : `Overlap: ${data.shiftOverlap} samples · Slice R̂[${shiftLag}] = ${data.shiftRxx.toFixed(3)}`
+              }
             />
           </div>
         </aside>
 
         <div className="space-y-4 min-w-0">
+          <AnimationControlsBar
+            mode={anim.mode}
+            onModeChange={anim.setMode}
+            isPlaying={anim.isPlaying}
+            onTogglePlay={anim.togglePlay}
+            onReset={anim.reset}
+            speed={anim.speed}
+            onSpeedChange={anim.setSpeed}
+            progress={anim.progress}
+            onSeek={anim.seek}
+            completed={anim.completed}
+            positionLabel={`Lag k = ${activeLag} / ${maxLag}`}
+            helperText="Shift plot tracks k up to 20"
+            testIdPrefix="exp3"
+          />
+
           <SignalChart
             testId="exp3-autocorr-chart"
             title={
@@ -254,29 +309,32 @@ export const CourseExp3Autocorrelation: React.FC = () => {
             subtitle={`White noise (a = 0.0) vs AR(1) (a = 0.50 & a = ${arCoeff.toFixed(2)}) · N = ${length.toLocaleString()}, burn-in = 500`}
             xLabel="Lag k (samples)"
             yLabel={mode === 'normalized' ? 'ρ_X[k]' : 'R̂_X[k]'}
+            xDomain={bounds.xLag}
+            yDomain={bounds.yLag}
+            cursor={animCursor}
             height={270}
             series={[
               {
                 id: 'white',
                 label: 'White (a = 0.0)',
-                x: data.lags,
-                y: data.whiteVals,
+                x: plotLags,
+                y: plotWhite,
                 color: SIGNAL_COLORS.whiteRef,
                 strokeWidth: 1.6,
               },
               {
                 id: 'arMid',
                 label: 'AR(1) (a = 0.50)',
-                x: data.lags,
-                y: data.midVals,
+                x: plotLags,
+                y: plotMid,
                 color: SIGNAL_COLORS.arMid,
                 strokeWidth: 1.75,
               },
               {
                 id: 'arAdj',
                 label: `AR(1) (a = ${arCoeff.toFixed(2)})`,
-                x: data.lags,
-                y: data.adjVals,
+                x: plotLags,
+                y: plotAdj,
                 color: SIGNAL_COLORS.arHigh,
                 strokeWidth: 2,
               },
@@ -294,10 +352,12 @@ export const CourseExp3Autocorrelation: React.FC = () => {
 
           <SignalChart
             testId="exp3-lagshift-chart"
-            title={`Original Signal Waveform x[n] vs Shifted Copy x[n − ${shiftLag}]`}
+            title={`Original Signal Waveform x[n] vs Shifted Copy x[n − ${effectiveShiftLag}]`}
             subtitle={`AR(1) signal with a = ${arCoeff.toFixed(2)} (first 80 samples) · Lag 0 gives exact alignment & maximum autocorrelation`}
             xLabel="Sample index n"
             yLabel="Amplitude"
+            xDomain={bounds.xShift}
+            yDomain={bounds.yShift}
             height={210}
             series={[
               {
@@ -310,9 +370,9 @@ export const CourseExp3Autocorrelation: React.FC = () => {
               },
               {
                 id: 'delayed',
-                label: `Shifted x[n − ${shiftLag}]`,
+                label: `Shifted x[n − ${effectiveShiftLag}]`,
                 x: data.sliceIdx,
-                y: data.delayed,
+                y: plotDelayed,
                 color: SIGNAL_COLORS.noise,
                 dashed: true,
                 strokeWidth: 1.5,

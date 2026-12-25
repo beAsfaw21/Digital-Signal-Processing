@@ -1,9 +1,11 @@
 import React, { useMemo, useState } from 'react';
 import { RefreshCw, RotateCcw } from 'lucide-react';
 import { SignalChart } from '../components/SignalChart';
+import { AnimationControlsBar, usePlaybackAnimation } from '../components/AnimationControls';
 import { ColabCodePanel, MetricTile, SliderControl } from '../components/LabUI';
 import { ExperimentGuide } from '../components/ExperimentGuide';
 import { SIGNAL_COLORS } from '../components/signalColors';
+import { computePaddedBounds, progressToCount, slicePrefix } from '../dsp/animation';
 import {
   rangeResolutionM,
   runRadarNoiseSweep,
@@ -66,6 +68,49 @@ export const CourseExp5Radar: React.FC = () => {
 
   const result = useMemo(() => simulateRadarScenario(simParams), [simParams]);
   const sweep = useMemo(() => runRadarNoiseSweep(simParams, [0.02, 0.25, 2.5]), [simParams]);
+
+  const anim = usePlaybackAnimation({
+    durationSec: 7,
+    resetKey: `${targetCount}-${target1DistM}-${target1Amp}-${target2DistM}-${target2Amp}-${noiseVar}-${fsMHz}-${pulseType}-${seed}`,
+    defaultMode: 'static',
+  });
+
+  const isAnim = anim.mode === 'animation';
+  const totalSamples = result.samples.length;
+  const totalLags = result.lags.length;
+  const visibleSampleCount = isAnim ? progressToCount(anim.progress, totalSamples, 1) : totalSamples;
+  const visibleLagCount = isAnim ? progressToCount(anim.progress, totalLags, 1) : totalLags;
+
+  const plotSamples = isAnim ? slicePrefix(result.samples, visibleSampleCount) : result.samples;
+  const plotRx = isAnim ? slicePrefix(result.rx, visibleSampleCount) : result.rx;
+  const plotNoise = isAnim ? slicePrefix(result.noise, visibleSampleCount) : result.noise;
+  const plotLags = isAnim ? slicePrefix(result.lags, visibleLagCount) : result.lags;
+  const plotCorr = isAnim ? slicePrefix(result.correlation, visibleLagCount) : result.correlation;
+
+  const activeSample = plotSamples[plotSamples.length - 1] ?? 0;
+  const activeLag = plotLags[plotLags.length - 1] ?? 0;
+
+  const rxYDomain = useMemo(() => computePaddedBounds([result.rx]), [result.rx]);
+  const noiseYDomain = useMemo(() => computePaddedBounds([result.noise]), [result.noise]);
+  const xcorrYDomain = useMemo(
+    () =>
+      computePaddedBounds(
+        [result.correlation, [result.detectionThreshold, 0]],
+        { includeZero: true, padTop: 0.14, padBottom: 0.12 }
+      ),
+    [result.correlation, result.detectionThreshold]
+  );
+
+  const visibleMarkers = (
+    isAnim
+      ? result.detections.filter((d) => d.estimatedDelaySamples <= activeLag)
+      : result.detections
+  ).map((d) => ({
+    x: d.estimatedDelaySamples,
+    label: `T${d.targetId}: k=${d.estimatedDelaySamples} (${d.estimatedDistanceM.toFixed(0)} m)`,
+    color: d.detected ? SIGNAL_COLORS.correlation : SIGNAL_COLORS.noise,
+    dashed: true,
+  }));
 
   const detectedCount = result.detections.filter((d) => d.detected).length;
   const primaryDet = result.detections[0];
@@ -295,10 +340,26 @@ export const CourseExp5Radar: React.FC = () => {
         </aside>
 
         <div className="space-y-4 min-w-0">
+          <AnimationControlsBar
+            testIdPrefix="exp5c"
+            mode={anim.mode}
+            onModeChange={anim.setMode}
+            isPlaying={anim.isPlaying}
+            onTogglePlay={anim.togglePlay}
+            onReset={anim.reset}
+            speed={anim.speed}
+            onSpeedChange={anim.setSpeed}
+            progress={anim.progress}
+            onSeek={anim.seek}
+            completed={anim.completed}
+            positionLabel={`Lag k = ${activeLag} / ${result.lags[result.lags.length - 1] ?? 0}`}
+            helperText="Echo and cross-correlation sweep across range lag"
+          />
+
           {/* Required 4 color-coded signals */}
           <SignalChart
             testId="radar-tx-chart"
-            title="1. Transmitted Radar Pulse x[n] (Blue)"
+            title="1. Transmitted Radar Pulse x[n] (Blue — Reference Template)"
             subtitle={`${pulseType === 'sinusoid' ? 'Hann-windowed sinusoidal burst' : 'Smooth single-lobe Hann pulse'} · ${pulseSamples} samples · fs = ${fsMHz} MHz`}
             xLabel="Sample index n"
             yLabel="Amplitude"
@@ -323,12 +384,23 @@ export const CourseExp5Radar: React.FC = () => {
               xLabel="Sample index n"
               yLabel="Amplitude"
               height={200}
+              xDomain={[0, Math.max(1, totalSamples - 1)]}
+              yDomain={rxYDomain}
+              cursor={
+                isAnim
+                  ? {
+                      x: activeSample,
+                      label: `n=${activeSample}`,
+                      color: SIGNAL_COLORS.received,
+                    }
+                  : null
+              }
               series={[
                 {
                   id: 'rx',
                   label: 'Received y[n]',
-                  x: result.samples,
-                  y: result.rx,
+                  x: plotSamples,
+                  y: plotRx,
                   color: SIGNAL_COLORS.received,
                   strokeWidth: 1.35,
                 },
@@ -342,12 +414,23 @@ export const CourseExp5Radar: React.FC = () => {
               xLabel="Sample index n"
               yLabel="w[n]"
               height={200}
+              xDomain={[0, Math.max(1, totalSamples - 1)]}
+              yDomain={noiseYDomain}
+              cursor={
+                isAnim
+                  ? {
+                      x: activeSample,
+                      label: `n=${activeSample}`,
+                      color: SIGNAL_COLORS.noise,
+                    }
+                  : null
+              }
               series={[
                 {
                   id: 'noise',
                   label: 'Noise w[n]',
-                  x: result.samples,
-                  y: result.noise,
+                  x: plotSamples,
+                  y: plotNoise,
                   color: SIGNAL_COLORS.noise,
                   strokeWidth: 1.25,
                 },
@@ -362,18 +445,24 @@ export const CourseExp5Radar: React.FC = () => {
             xLabel="Lag k (samples)"
             yLabel="R_xy[k]"
             height={265}
-            markers={result.detections.map((d) => ({
-              x: d.estimatedDelaySamples,
-              label: `T${d.targetId}: k=${d.estimatedDelaySamples} (${d.estimatedDistanceM.toFixed(0)} m)`,
-              color: d.detected ? SIGNAL_COLORS.correlation : SIGNAL_COLORS.noise,
-              dashed: true,
-            }))}
+            xDomain={[result.lags[0] ?? 0, result.lags[result.lags.length - 1] ?? 1]}
+            yDomain={xcorrYDomain}
+            cursor={
+              isAnim
+                ? {
+                    x: activeLag,
+                    label: `k=${activeLag}`,
+                    color: SIGNAL_COLORS.correlation,
+                  }
+                : null
+            }
+            markers={visibleMarkers}
             series={[
               {
                 id: 'xcorr',
                 label: 'Cross-correlation R_xy[k]',
-                x: result.lags,
-                y: result.correlation,
+                x: plotLags,
+                y: plotCorr,
                 color: SIGNAL_COLORS.correlation,
                 strokeWidth: 1.85,
               },

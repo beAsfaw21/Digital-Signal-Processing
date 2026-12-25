@@ -4,6 +4,8 @@ import { SignalChart } from '../components/SignalChart';
 import { ColabCodePanel, MetricTile, SliderControl } from '../components/LabUI';
 import { ExperimentGuide } from '../components/ExperimentGuide';
 import { SIGNAL_COLORS } from '../components/signalColors';
+import { AnimationControlsBar, usePlaybackAnimation } from '../components/AnimationControls';
+import { computePaddedBounds, progressToCount, slicePrefix } from '../dsp/animation';
 import { generateAR1Stationary, subtractMean } from '../dsp/radarMath';
 import {
   computeStats,
@@ -92,6 +94,39 @@ export const CourseExp4Psd: React.FC = () => {
       ],
     };
   }, [fs, nperseg, overlap, length, arCoeff, noiseVar, scale, seed]);
+
+  const anim = usePlaybackAnimation({
+    durationSec: 6,
+    resetKey: `${fs}-${nperseg}-${overlap}-${length}-${arCoeff}-${noiseVar}-${scale}-${seed}`,
+    defaultMode: 'static',
+  });
+
+  const bounds = useMemo(() => {
+    const xDom: [number, number] = [0, fs / 2];
+    const yArrays: ReadonlyArray<ReadonlyArray<number>> = [
+      data.whiteY,
+      data.midY,
+      data.adjY,
+      ...(showTheory ? [data.theoWhiteY, data.theoAdjY] : []),
+    ];
+    return {
+      xDomain: xDom,
+      yDomain: computePaddedBounds(yArrays, { includeZero: scale === 'linear' }),
+    };
+  }, [data, fs, scale, showTheory]);
+
+  const isAnim = anim.mode === 'animation';
+  const visibleBins = isAnim
+    ? progressToCount(anim.progress, data.freqs.length, 1)
+    : data.freqs.length;
+  const plotFreqs = isAnim ? slicePrefix(data.freqs, visibleBins) : data.freqs;
+  const plotWhiteY = isAnim ? slicePrefix(data.whiteY, visibleBins) : data.whiteY;
+  const plotMidY = isAnim ? slicePrefix(data.midY, visibleBins) : data.midY;
+  const plotAdjY = isAnim ? slicePrefix(data.adjY, visibleBins) : data.adjY;
+  const currentFreq = plotFreqs[plotFreqs.length - 1] ?? 0;
+  const animCursor = isAnim
+    ? { x: currentFreq, label: `${currentFreq.toFixed(0)} Hz` }
+    : null;
 
   const handleReset = () => {
     setFs(DEFAULTS.fs);
@@ -279,6 +314,22 @@ export const CourseExp4Psd: React.FC = () => {
         </aside>
 
         <div className="space-y-4 min-w-0">
+          <AnimationControlsBar
+            mode={anim.mode}
+            onModeChange={anim.setMode}
+            isPlaying={anim.isPlaying}
+            onTogglePlay={anim.togglePlay}
+            onReset={anim.reset}
+            speed={anim.speed}
+            onSpeedChange={anim.setSpeed}
+            progress={anim.progress}
+            onSeek={anim.seek}
+            completed={anim.completed}
+            positionLabel={`f = ${currentFreq.toFixed(1)} / ${(fs / 2).toFixed(0)} Hz`}
+            helperText="Dashed theory stays visible as reference"
+            testIdPrefix="exp4"
+          />
+
           <SignalChart
             testId="exp4-psd-chart"
             title="Estimated Power Spectral Density — Welch Method"
@@ -287,30 +338,33 @@ export const CourseExp4Psd: React.FC = () => {
             yLabel={scale === 'db' ? 'PSD (dB/Hz)' : 'PSD (V²/Hz)'}
             xUnit="Hz"
             yUnit={scale === 'db' ? 'dB/Hz' : 'V²/Hz'}
+            xDomain={bounds.xDomain}
+            yDomain={bounds.yDomain}
+            cursor={animCursor}
             height={300}
             showZeroLine={false}
             series={[
               {
                 id: 'white',
                 label: 'White (a = 0.0)',
-                x: data.freqs,
-                y: data.whiteY,
+                x: plotFreqs,
+                y: plotWhiteY,
                 color: SIGNAL_COLORS.whiteRef,
                 strokeWidth: 1.5,
               },
               {
                 id: 'arMid',
                 label: 'AR(1) (a = 0.50)',
-                x: data.freqs,
-                y: data.midY,
+                x: plotFreqs,
+                y: plotMidY,
                 color: SIGNAL_COLORS.arMid,
                 strokeWidth: 1.6,
               },
               {
                 id: 'arAdj',
                 label: `AR(1) (a = ${arCoeff.toFixed(2)})`,
-                x: data.freqs,
-                y: data.adjY,
+                x: plotFreqs,
+                y: plotAdjY,
                 color: SIGNAL_COLORS.arHigh,
                 strokeWidth: 1.9,
               },

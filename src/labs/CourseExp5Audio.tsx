@@ -1,9 +1,19 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, RefreshCw, RotateCcw, Upload, Volume2 } from 'lucide-react';
 import { SignalChart } from '../components/SignalChart';
+import { AnimationControlsBar } from '../components/AnimationControls';
 import { ColabCodePanel, MetricTile, SliderControl } from '../components/LabUI';
 import { ExperimentGuide } from '../components/ExperimentGuide';
 import { SIGNAL_COLORS } from '../components/signalColors';
+import {
+  AUDIO_PLAYBACK_RATES,
+  clamp01,
+  computePaddedBounds,
+  progressToCount,
+  slicePrefix,
+  type PlaybackSpeed,
+  type ViewMode,
+} from '../dsp/animation';
 import {
   applyZeroPhaseSOS,
   designButterworthLPFSOS,
@@ -14,6 +24,28 @@ import {
 } from '../dsp/audioMath';
 import { computeSNRdb, computeStats, welchPSD } from '../dsp/math';
 import { EXP5_AUDIO_COLAB_CODE } from '../dsp/colabSnippets';
+
+type AudioTrack = 'clean' | 'noisy' | 'filtered';
+
+const AUDIO_SPEED_LABELS: Record<PlaybackSpeed, string> = {
+  slow: 'Slow (0.6×)',
+  normal: 'Normal (1×)',
+  fast: 'Fast (1.5×)',
+};
+
+const TRACK_META: Record<AudioTrack, { label: string; shortLabel: string; color: string }> = {
+  clean: { label: 'Original x[n]', shortLabel: 'Original x[n]', color: SIGNAL_COLORS.transmitted },
+  noisy: {
+    label: 'Noisy y[n] = x[n] + w[n]',
+    shortLabel: 'Noisy y[n]',
+    color: SIGNAL_COLORS.received,
+  },
+  filtered: {
+    label: 'Filtered ŷ[n] (LPF)',
+    shortLabel: 'Filtered ŷ[n]',
+    color: SIGNAL_COLORS.correlation,
+  },
+};
 
 const DEFAULTS = {
   demoId: 'speech' as DemoAudioId,
@@ -72,7 +104,16 @@ export const CourseExp5Audio: React.FC = () => {
   const [psdScale, setPsdScale] = useState<'db' | 'linear'>(DEFAULTS.psdScale);
   const [seed, setSeed] = useState(DEFAULTS.seed);
 
+  const [viewMode, setViewMode] = useState<ViewMode>('static');
+  const [speed, setSpeed] = useState<PlaybackSpeed>('normal');
+  const [activeTrack, setActiveTrack] = useState<AudioTrack>('filtered');
+  const [isAudioPlaying, setIsAudioPlaying] = useState(false);
+  const [currentTimeSec, setCurrentTimeSec] = useState(0);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const cleanAudioRef = useRef<HTMLAudioElement | null>(null);
+  const noisyAudioRef = useRef<HTMLAudioElement | null>(null);
+  const filteredAudioRef = useRef<HTMLAudioElement | null>(null);
 
   const activeSource = useMemo(() => {
     if (sourceMode === 'upload' && uploadedAudio) {
@@ -214,6 +255,13 @@ export const CourseExp5Audio: React.FC = () => {
     const filteredEnv = downsampleEnvelope(filtered.subarray(previewStart, previewEnd), 500);
     const timeMs = cleanEnv.indices.map((idx) => ((previewStart + idx) / fs) * 1000);
 
+    // Full-clip envelope overview for synchronized playback cursor and click-to-seek
+    const overviewCleanEnv = downsampleEnvelope(clean, 600);
+    const overviewNoisyEnv = downsampleEnvelope(noisy, 600);
+    const overviewFilteredEnv = downsampleEnvelope(filtered, 600);
+    const overviewTimeMs = overviewCleanEnv.indices.map((idx) => (idx / fs) * 1000);
+    const durationSec = n / fs;
+
     // Welch PSD (Hann window, 50% overlap) — NO spectrogram
     const nperseg = Math.min(512, Math.max(64, 1 << Math.floor(Math.log2(n / 2))));
     const psdClean = welchPSD(cleanArr, fs, nperseg, 0.5, 'hann');
@@ -226,6 +274,7 @@ export const CourseExp5Audio: React.FC = () => {
       filtered,
       fs,
       n,
+      durationSec,
       nperseg,
       cleanStats,
       noisyStats,
@@ -237,6 +286,10 @@ export const CourseExp5Audio: React.FC = () => {
       previewClean: cleanEnv.values,
       previewNoisy: noisyEnv.values,
       previewFiltered: filteredEnv.values,
+      overviewTimeMs,
+      overviewClean: overviewCleanEnv.values,
+      overviewNoisy: overviewNoisyEnv.values,
+      overviewFiltered: overviewFilteredEnv.values,
       psdClean,
       psdNoisy,
       psdFiltered,
@@ -262,6 +315,8 @@ export const CourseExp5Audio: React.FC = () => {
     );
 
     setAudioUrls({ clean: cleanUrl, noisy: noisyUrl, filtered: filteredUrl });
+    setIsAudioPlaying(false);
+    setCurrentTimeSec(0);
 
     return () => {
       URL.revokeObjectURL(cleanUrl);
@@ -270,7 +325,237 @@ export const CourseExp5Audio: React.FC = () => {
     };
   }, [results.clean, results.noisy, results.filtered, results.fs]);
 
+  const getAudioEl = useCallback((track: AudioTrack): HTMLAudioElement | null => {
+    if (track === 'clean') return cleanAudioRef.current;
+    if (track === 'noisy') return noisyAudioRef.current;
+    return filteredAudioRef.current;
+  }, []);
+
+  const pauseAllExcept = useCallback((except: AudioTrack | null) => {
+    (['clean', 'noisy', 'filtered'] as const).forEach((t) => {
+      if (t === except) return;
+      const el =
+        t === 'clean'
+          ? cleanAudioRef.current
+          : t === 'noisy'
+            ? noisyAudioRef.current
+            : filteredAudioRef.current;
+      if (el && !el.paused) {
+        el.pause();
+      }
+    });
+  }, []);
+
+  // Keep HTML5 audio playbackRate synced with Slow/Normal/Fast control
+  useEffect(() => {
+    const rate = AUDIO_PLAYBACK_RATES[speed];
+    [cleanAudioRef.current, noisyAudioRef.current, filteredAudioRef.current].forEach((el) => {
+      if (el) {
+        el.playbackRate = rate;
+      }
+    });
+  }, [speed, audioUrls]);
+
+  // Smooth rAF cursor tracking driven directly by active <audio> currentTime
+  useEffect(() => {
+    if (!isAudioPlaying) return;
+    let rafId = 0;
+    const tick = () => {
+      const el = getAudioEl(activeTrack);
+      if (el) {
+        setCurrentTimeSec(el.currentTime);
+        if (el.ended || el.paused) {
+          setIsAudioPlaying(false);
+          return;
+        }
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [isAudioPlaying, activeTrack, getAudioEl]);
+
+  const safeDurationSec = Math.max(0.01, results.durationSec);
+  const isAnim = viewMode === 'animation';
+  const progress = isAnim ? clamp01(currentTimeSec / safeDurationSec) : 1;
+  const completed = isAnim && !isAudioPlaying && currentTimeSec >= safeDurationSec - 0.03;
+
+  const handleModeChange = useCallback(
+    (nextMode: ViewMode) => {
+      pauseAllExcept(null);
+      setIsAudioPlaying(false);
+      setViewMode(nextMode);
+      if (nextMode === 'animation') {
+        [cleanAudioRef.current, noisyAudioRef.current, filteredAudioRef.current].forEach((el) => {
+          if (el) el.currentTime = 0;
+        });
+        setCurrentTimeSec(0);
+      }
+    },
+    [pauseAllExcept]
+  );
+
+  const handleTogglePlay = useCallback(() => {
+    const el = getAudioEl(activeTrack);
+    if (!el) return;
+    if (isAudioPlaying && !el.paused) {
+      el.pause();
+      setIsAudioPlaying(false);
+      return;
+    }
+    pauseAllExcept(activeTrack);
+    setViewMode('animation');
+    el.playbackRate = AUDIO_PLAYBACK_RATES[speed];
+    if (el.currentTime >= safeDurationSec - 0.03 || el.ended) {
+      el.currentTime = 0;
+      setCurrentTimeSec(0);
+    }
+    setIsAudioPlaying(true);
+    void el.play().catch(() => {
+      setIsAudioPlaying(false);
+    });
+  }, [activeTrack, getAudioEl, isAudioPlaying, pauseAllExcept, safeDurationSec, speed]);
+
+  const handleResetPlayback = useCallback(() => {
+    pauseAllExcept(null);
+    setIsAudioPlaying(false);
+    setViewMode('animation');
+    [cleanAudioRef.current, noisyAudioRef.current, filteredAudioRef.current].forEach((el) => {
+      if (el) el.currentTime = 0;
+    });
+    setCurrentTimeSec(0);
+  }, [pauseAllExcept]);
+
+  const handleSeekProgress = useCallback(
+    (nextProgress: number) => {
+      const clamped = clamp01(nextProgress);
+      const targetSec = clamped * safeDurationSec;
+      setViewMode('animation');
+      [cleanAudioRef.current, noisyAudioRef.current, filteredAudioRef.current].forEach((el) => {
+        if (el) el.currentTime = targetSec;
+      });
+      setCurrentTimeSec(targetSec);
+    },
+    [safeDurationSec]
+  );
+
+  const handleAudioElementPlay = useCallback(
+    (track: AudioTrack) => {
+      pauseAllExcept(track);
+      setActiveTrack(track);
+      setViewMode('animation');
+      const el = getAudioEl(track);
+      if (el) {
+        el.playbackRate = AUDIO_PLAYBACK_RATES[speed];
+        setCurrentTimeSec(el.currentTime);
+      }
+      setIsAudioPlaying(true);
+    },
+    [getAudioEl, pauseAllExcept, speed]
+  );
+
+  const handleAudioElementPause = useCallback(
+    (track: AudioTrack) => {
+      if (track === activeTrack) {
+        const el = getAudioEl(track);
+        if (el) setCurrentTimeSec(el.currentTime);
+        setIsAudioPlaying(false);
+      }
+    },
+    [activeTrack, getAudioEl]
+  );
+
+  const handleAudioElementEnded = useCallback(
+    (track: AudioTrack) => {
+      if (track === activeTrack) {
+        setCurrentTimeSec(results.durationSec);
+        setIsAudioPlaying(false);
+      }
+    },
+    [activeTrack, results.durationSec]
+  );
+
+  const handleAudioElementSeeked = useCallback(
+    (track: AudioTrack) => {
+      const el = getAudioEl(track);
+      if (el && track === activeTrack) {
+        setCurrentTimeSec(el.currentTime);
+      }
+    },
+    [activeTrack, getAudioEl]
+  );
+
+  const activeTrackMeta = TRACK_META[activeTrack];
+  const currentTimeMs = currentTimeSec * 1000;
+  const overviewDurationMs = safeDurationSec * 1000;
+  const showCursor = isAnim || isAudioPlaying;
+  const overviewCursor = showCursor
+    ? {
+        x: currentTimeMs,
+        label: `${currentTimeSec.toFixed(2)} s`,
+        color: activeTrackMeta.color,
+      }
+    : null;
+
+  const previewStartMs = results.timeMs[0] ?? 0;
+  const previewEndMs = results.timeMs[results.timeMs.length - 1] ?? 0;
+  const detailCursor =
+    showCursor && currentTimeMs >= previewStartMs && currentTimeMs <= previewEndMs
+      ? {
+          x: currentTimeMs,
+          label: `${currentTimeMs.toFixed(1)} ms`,
+          color: activeTrackMeta.color,
+        }
+      : null;
+
+  const overviewYDomain = useMemo(
+    () =>
+      computePaddedBounds([
+        results.overviewNoisy,
+        results.overviewClean,
+        results.overviewFiltered,
+      ]),
+    [results.overviewNoisy, results.overviewClean, results.overviewFiltered]
+  );
+
+  const detailYDomain = useMemo(
+    () =>
+      computePaddedBounds([
+        results.previewNoisy,
+        results.previewClean,
+        results.previewFiltered,
+      ]),
+    [results.previewNoisy, results.previewClean, results.previewFiltered]
+  );
+
+  const psdNoisyFullY = psdScale === 'db' ? results.psdNoisy.psdDb : results.psdNoisy.psd;
+  const psdCleanFullY = psdScale === 'db' ? results.psdClean.psdDb : results.psdClean.psd;
+  const psdFilteredFullY = psdScale === 'db' ? results.psdFiltered.psdDb : results.psdFiltered.psd;
+
+  const psdYDomain = useMemo(
+    () => computePaddedBounds([psdNoisyFullY, psdCleanFullY, psdFilteredFullY]),
+    [psdNoisyFullY, psdCleanFullY, psdFilteredFullY]
+  );
+
+  const visiblePsdCount = isAnim
+    ? progressToCount(progress, results.psdClean.frequencies.length, 2)
+    : results.psdClean.frequencies.length;
+  const plotPsdFreq = isAnim
+    ? slicePrefix(results.psdClean.frequencies, visiblePsdCount)
+    : results.psdClean.frequencies;
+  const plotPsdNoisyY = isAnim ? slicePrefix(psdNoisyFullY, visiblePsdCount) : psdNoisyFullY;
+  const plotPsdCleanY = isAnim ? slicePrefix(psdCleanFullY, visiblePsdCount) : psdCleanFullY;
+  const plotPsdFilteredY = isAnim
+    ? slicePrefix(psdFilteredFullY, visiblePsdCount)
+    : psdFilteredFullY;
+  const activePsdFreq = plotPsdFreq[plotPsdFreq.length - 1] ?? 0;
+
   const handleReset = () => {
+    pauseAllExcept(null);
+    setIsAudioPlaying(false);
+    setCurrentTimeSec(0);
+    setViewMode('static');
+    setSpeed('normal');
     setSourceMode('demo');
     setDemoId(DEFAULTS.demoId);
     setNoiseVar(DEFAULTS.noiseVar);
@@ -498,44 +783,165 @@ export const CourseExp5Audio: React.FC = () => {
         </aside>
 
         <div className="space-y-4 min-w-0">
+          <AnimationControlsBar
+            testIdPrefix="exp5a"
+            mode={viewMode}
+            onModeChange={handleModeChange}
+            isPlaying={isAudioPlaying}
+            onTogglePlay={handleTogglePlay}
+            onReset={handleResetPlayback}
+            speed={speed}
+            onSpeedChange={setSpeed}
+            speedLabels={AUDIO_SPEED_LABELS}
+            progress={progress}
+            staticScrubberProgress={clamp01(currentTimeSec / safeDurationSec)}
+            onSeek={handleSeekProgress}
+            completed={completed}
+            positionLabel={`${Math.min(currentTimeSec, results.durationSec).toFixed(2)} / ${results.durationSec.toFixed(2)} s`}
+            helperText="Synced to active audio player · click overview to seek"
+            extraIndicator={
+              <span className="inline-flex items-center gap-1.5 text-[10px] font-sans font-medium text-slate-600 dark:text-slate-300">
+                <span
+                  className="inline-block w-2 h-2 rounded-full shrink-0"
+                  style={{ backgroundColor: activeTrackMeta.color }}
+                  aria-hidden="true"
+                />
+                {activeTrackMeta.shortLabel}
+              </span>
+            }
+          />
+
           {/* Playable Clean / Noisy / Filtered Audio Bar */}
           {audioUrls && (
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-              {[
-                { label: 'Original x[n]', url: audioUrls.clean, color: SIGNAL_COLORS.transmitted },
-                { label: 'Noisy y[n] = x[n] + w[n]', url: audioUrls.noisy, color: SIGNAL_COLORS.received },
-                { label: 'Filtered ŷ[n] (LPF)', url: audioUrls.filtered, color: SIGNAL_COLORS.correlation },
-              ].map((track) => (
-                <div
-                  key={track.label}
-                  className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] px-3.5 py-2.5 space-y-1.5"
-                >
-                  <div className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-100">
-                    <span
-                      className="inline-block w-2.5 h-2.5 rounded-full shrink-0"
-                      style={{ backgroundColor: track.color }}
+              {(['clean', 'noisy', 'filtered'] as const).map((trackId) => {
+                const meta = TRACK_META[trackId];
+                const url =
+                  trackId === 'clean'
+                    ? audioUrls.clean
+                    : trackId === 'noisy'
+                      ? audioUrls.noisy
+                      : audioUrls.filtered;
+                const refObj =
+                  trackId === 'clean'
+                    ? cleanAudioRef
+                    : trackId === 'noisy'
+                      ? noisyAudioRef
+                      : filteredAudioRef;
+                const isActive = activeTrack === trackId;
+
+                return (
+                  <div
+                    key={trackId}
+                    className={`rounded-lg border bg-white dark:bg-[#111827] px-3.5 py-2.5 space-y-1.5 transition-colors ${
+                      isActive
+                        ? 'border-sky-500/80 dark:border-sky-500/70 ring-1 ring-sky-500/20'
+                        : 'border-slate-200 dark:border-slate-800'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (trackId !== activeTrack) {
+                          pauseAllExcept(null);
+                          setIsAudioPlaying(false);
+                          setActiveTrack(trackId);
+                          const nextEl = getAudioEl(trackId);
+                          if (nextEl) {
+                            nextEl.currentTime = currentTimeSec;
+                            nextEl.playbackRate = AUDIO_PLAYBACK_RATES[speed];
+                          }
+                        }
+                      }}
+                      className="flex items-center justify-between gap-2 w-full text-left text-xs font-semibold text-slate-800 dark:text-slate-100 cursor-pointer"
+                      aria-pressed={isActive}
+                      aria-label={`Select ${meta.label} as synced track`}
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <span
+                          className="inline-block w-2.5 h-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: meta.color }}
+                        />
+                        <span className="truncate">{meta.label}</span>
+                      </span>
+                      {isActive && (
+                        <span className="text-[10px] font-medium text-sky-700 dark:text-sky-400 shrink-0">
+                          Synced
+                        </span>
+                      )}
+                    </button>
+                    <audio
+                      ref={refObj}
+                      controls
+                      src={url}
+                      preload="metadata"
+                      className="w-full h-8"
+                      aria-label={meta.label}
+                      onPlay={() => handleAudioElementPlay(trackId)}
+                      onPause={() => handleAudioElementPause(trackId)}
+                      onEnded={() => handleAudioElementEnded(trackId)}
+                      onSeeked={() => handleAudioElementSeeked(trackId)}
                     />
-                    <span className="truncate">{track.label}</span>
                   </div>
-                  <audio
-                    controls
-                    src={track.url}
-                    preload="metadata"
-                    className="w-full h-8"
-                    aria-label={track.label}
-                  />
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
 
+          {/* Full-clip overview waveform with live playback cursor and click-to-seek */}
+          <SignalChart
+            testId="exp5a-overview-chart"
+            title="Full-Clip Waveform Overview (Click to Seek)"
+            subtitle={`0–${overviewDurationMs.toFixed(0)} ms · ${results.n.toLocaleString()} samples · ${
+              activeTrackMeta.shortLabel
+            } synced to playback cursor`}
+            xLabel="Time (ms)"
+            yLabel="Amplitude"
+            height={170}
+            xDomain={[0, overviewDurationMs]}
+            yDomain={overviewYDomain}
+            cursor={overviewCursor}
+            onSeekX={(xMs) => handleSeekProgress(xMs / overviewDurationMs)}
+            series={[
+              {
+                id: 'ov-noisy',
+                label: 'Noisy y[n]',
+                x: results.overviewTimeMs,
+                y: results.overviewNoisy,
+                color: SIGNAL_COLORS.received,
+                strokeWidth: 1.0,
+                opacity: 0.55,
+              },
+              {
+                id: 'ov-clean',
+                label: 'Original x[n]',
+                x: results.overviewTimeMs,
+                y: results.overviewClean,
+                color: SIGNAL_COLORS.transmitted,
+                strokeWidth: 1.25,
+                opacity: 0.8,
+              },
+              {
+                id: 'ov-filtered',
+                label: 'Filtered ŷ[n]',
+                x: results.overviewTimeMs,
+                y: results.overviewFiltered,
+                color: SIGNAL_COLORS.correlation,
+                strokeWidth: 1.35,
+              },
+            ]}
+          />
+
           <SignalChart
             testId="exp5a-noisy-chart"
-            title="Waveform: Original x[n] vs Noisy y[n]"
-            subtitle={`${activeSource.name} · f_s = ${results.fs.toLocaleString()} Hz · Active window ${results.timeMs[0]?.toFixed(0) ?? 0}–${results.timeMs[results.timeMs.length - 1]?.toFixed(0) ?? 0} ms`}
+            title="Waveform Detail: Original x[n] vs Noisy y[n]"
+            subtitle={`${activeSource.name} · f_s = ${results.fs.toLocaleString()} Hz · Active window ${previewStartMs.toFixed(0)}–${previewEndMs.toFixed(0)} ms`}
             xLabel="Time (ms)"
             yLabel="Amplitude"
             height={220}
+            xDomain={[previewStartMs, previewEndMs]}
+            yDomain={detailYDomain}
+            cursor={detailCursor}
             series={[
               {
                 id: 'noisy',
@@ -559,11 +965,14 @@ export const CourseExp5Audio: React.FC = () => {
 
           <SignalChart
             testId="exp5a-filtered-chart"
-            title={`Waveform: Noisy y[n] vs Butterworth LPF Output (f_c = ${safeCutoffHz} Hz, order ${filterOrder})`}
+            title={`Waveform Detail: Noisy y[n] vs Butterworth LPF Output (f_c = ${safeCutoffHz} Hz, order ${filterOrder})`}
             subtitle="Zero-phase forward-backward filtering attenuates high-frequency noise fluctuations"
             xLabel="Time (ms)"
             yLabel="Amplitude"
             height={220}
+            xDomain={[previewStartMs, previewEndMs]}
+            yDomain={detailYDomain}
+            cursor={detailCursor}
             series={[
               {
                 id: 'noisy-ref',
@@ -588,17 +997,30 @@ export const CourseExp5Audio: React.FC = () => {
           <SignalChart
             testId="exp5a-psd-chart"
             title="Welch Power Spectral Density: Original vs Noisy vs Filtered"
-            subtitle={`f_s = ${results.fs.toLocaleString()} Hz · nperseg = ${results.nperseg}, overlap = 50%, Hann window`}
+            subtitle={`f_s = ${results.fs.toLocaleString()} Hz · nperseg = ${results.nperseg}, overlap = 50%, Hann window${
+              isAnim ? ` · Frequency sweep 0–${activePsdFreq.toFixed(0)} Hz` : ''
+            }`}
             xLabel="Frequency (Hz)"
             yLabel={psdScale === 'db' ? 'PSD (dB/Hz)' : 'PSD (V²/Hz)'}
             height={260}
             showZeroLine={false}
+            xDomain={[0, results.fs / 2]}
+            yDomain={psdYDomain}
+            cursor={
+              isAnim
+                ? {
+                    x: activePsdFreq,
+                    label: `${activePsdFreq.toFixed(0)} Hz`,
+                    color: SIGNAL_COLORS.correlation,
+                  }
+                : null
+            }
             series={[
               {
                 id: 'psd-noisy',
                 label: 'Noisy PSD',
-                x: results.psdNoisy.frequencies,
-                y: psdScale === 'db' ? results.psdNoisy.psdDb : results.psdNoisy.psd,
+                x: plotPsdFreq,
+                y: plotPsdNoisyY,
                 color: SIGNAL_COLORS.received,
                 strokeWidth: 1.35,
                 opacity: 0.9,
@@ -606,16 +1028,16 @@ export const CourseExp5Audio: React.FC = () => {
               {
                 id: 'psd-clean',
                 label: 'Original PSD',
-                x: results.psdClean.frequencies,
-                y: psdScale === 'db' ? results.psdClean.psdDb : results.psdClean.psd,
+                x: plotPsdFreq,
+                y: plotPsdCleanY,
                 color: SIGNAL_COLORS.transmitted,
                 strokeWidth: 1.6,
               },
               {
                 id: 'psd-filtered',
                 label: 'Filtered PSD',
-                x: results.psdFiltered.frequencies,
-                y: psdScale === 'db' ? results.psdFiltered.psdDb : results.psdFiltered.psd,
+                x: plotPsdFreq,
+                y: plotPsdFilteredY,
                 color: SIGNAL_COLORS.correlation,
                 strokeWidth: 1.85,
               },

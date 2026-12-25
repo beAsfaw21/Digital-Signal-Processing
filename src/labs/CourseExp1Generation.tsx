@@ -4,6 +4,8 @@ import { SignalChart } from '../components/SignalChart';
 import { ColabCodePanel, MetricTile, SliderControl } from '../components/LabUI';
 import { ExperimentGuide } from '../components/ExperimentGuide';
 import { SIGNAL_COLORS } from '../components/signalColors';
+import { AnimationControlsBar, usePlaybackAnimation } from '../components/AnimationControls';
+import { computePaddedBounds, progressToCount, slicePrefix } from '../dsp/animation';
 import {
   generateGaussianWhite,
   generateUniformRange,
@@ -68,6 +70,34 @@ export const CourseExp1Generation: React.FC = () => {
       shown,
     };
   }, [length, displayCount, gaussMean, gaussVar, safeLow, safeHigh, seed]);
+
+  const anim = usePlaybackAnimation({
+    durationSec: 6,
+    resetKey: `${length}-${displayCount}-${gaussMean}-${gaussVar}-${safeLow}-${safeHigh}-${seed}`,
+    defaultMode: 'static',
+  });
+
+  const bounds = useMemo(() => {
+    const xDom: [number, number] = [0, Math.max(1, data.shown - 1)];
+    return {
+      xDomain: xDom,
+      gY: computePaddedBounds([data.g1Slice, data.g2Slice]),
+      uY: computePaddedBounds([data.u1Slice, data.u2Slice]),
+      wnY: computePaddedBounds([data.wnSlice]),
+    };
+  }, [data]);
+
+  const isAnim = anim.mode === 'animation';
+  const visibleCount = isAnim ? progressToCount(anim.progress, data.shown, 1) : data.shown;
+  const plotN = isAnim ? slicePrefix(data.nIdx, visibleCount) : data.nIdx;
+  const plotG1 = isAnim ? slicePrefix(data.g1Slice, visibleCount) : data.g1Slice;
+  const plotG2 = isAnim ? slicePrefix(data.g2Slice, visibleCount) : data.g2Slice;
+  const plotU1 = isAnim ? slicePrefix(data.u1Slice, visibleCount) : data.u1Slice;
+  const plotU2 = isAnim ? slicePrefix(data.u2Slice, visibleCount) : data.u2Slice;
+  const plotWn = isAnim ? slicePrefix(data.wnSlice, visibleCount) : data.wnSlice;
+  const animCursor = isAnim
+    ? { x: Math.max(0, visibleCount - 1), label: `n = ${Math.max(0, visibleCount - 1)}` }
+    : null;
 
   const handleReset = () => {
     setLength(DEFAULTS.length);
@@ -210,27 +240,46 @@ export const CourseExp1Generation: React.FC = () => {
 
         {/* Charts & Numerical Results */}
         <div className="space-y-4 min-w-0">
+          <AnimationControlsBar
+            mode={anim.mode}
+            onModeChange={anim.setMode}
+            isPlaying={anim.isPlaying}
+            onTogglePlay={anim.togglePlay}
+            onReset={anim.reset}
+            speed={anim.speed}
+            onSpeedChange={anim.setSpeed}
+            progress={anim.progress}
+            onSeek={anim.seek}
+            completed={anim.completed}
+            positionLabel={`Sample ${visibleCount} / ${data.shown}`}
+            helperText="Static View keeps zoom & full inspection"
+            testIdPrefix="exp1"
+          />
+
           <SignalChart
             testId="exp1-gaussian-chart"
             title="Gaussian Random Process — Two Independent Realizations"
             subtitle={`First ${data.shown} of ${length} samples · μ = ${gaussMean.toFixed(2)}, σ² = ${gaussVar.toFixed(2)}, seed = ${seed}`}
             xLabel="Sample index n"
             yLabel="Amplitude"
+            xDomain={bounds.xDomain}
+            yDomain={bounds.gY}
+            cursor={animCursor}
             height={230}
             series={[
               {
                 id: 'g1',
                 label: 'Realization 1',
-                x: data.nIdx,
-                y: data.g1Slice,
+                x: plotN,
+                y: plotG1,
                 color: SIGNAL_COLORS.transmitted,
                 strokeWidth: 1.5,
               },
               {
                 id: 'g2',
                 label: 'Realization 2',
-                x: data.nIdx,
-                y: data.g2Slice,
+                x: plotN,
+                y: plotG2,
                 color: SIGNAL_COLORS.received,
                 strokeWidth: 1.3,
                 opacity: 0.85,
@@ -244,21 +293,24 @@ export const CourseExp1Generation: React.FC = () => {
             subtitle={`Interval [${safeLow.toFixed(1)}, ${safeHigh.toFixed(1)}] · First ${data.shown} of ${length} samples`}
             xLabel="Sample index n"
             yLabel="Amplitude"
+            xDomain={bounds.xDomain}
+            yDomain={bounds.uY}
+            cursor={animCursor}
             height={220}
             series={[
               {
                 id: 'u1',
                 label: 'Realization 1',
-                x: data.nIdx,
-                y: data.u1Slice,
+                x: plotN,
+                y: plotU1,
                 color: SIGNAL_COLORS.transmitted,
                 strokeWidth: 1.5,
               },
               {
                 id: 'u2',
                 label: 'Realization 2',
-                x: data.nIdx,
-                y: data.u2Slice,
+                x: plotN,
+                y: plotU2,
                 color: SIGNAL_COLORS.received,
                 strokeWidth: 1.3,
                 opacity: 0.85,
@@ -272,13 +324,16 @@ export const CourseExp1Generation: React.FC = () => {
             subtitle="Reference communication and sensor noise model · N(0, 1)"
             xLabel="Sample index n"
             yLabel="w[n]"
+            xDomain={bounds.xDomain}
+            yDomain={bounds.wnY}
+            cursor={animCursor}
             height={190}
             series={[
               {
                 id: 'wn',
                 label: 'White noise w[n]',
-                x: data.nIdx,
-                y: data.wnSlice,
+                x: plotN,
+                y: plotWn,
                 color: SIGNAL_COLORS.noise,
                 strokeWidth: 1.3,
               },

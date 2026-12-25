@@ -1,4 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Maximize2, ZoomIn, ZoomOut } from 'lucide-react';
+import { visibleWindowIndices } from '../dsp/animation';
 
 export interface ChartSeries {
   id: string;
@@ -21,6 +23,12 @@ export interface ChartMarker {
   dashed?: boolean;
 }
 
+export interface ChartCursor {
+  x: number;
+  label?: string;
+  color?: string;
+}
+
 export interface SignalChartProps {
   title: string;
   subtitle?: string;
@@ -28,6 +36,7 @@ export interface SignalChartProps {
   yLabel: string;
   series: ChartSeries[];
   markers?: ChartMarker[];
+  cursor?: ChartCursor | null;
   yDomain?: [number, number];
   xDomain?: [number, number];
   height?: number;
@@ -35,6 +44,8 @@ export interface SignalChartProps {
   xUnit?: string;
   yUnit?: string;
   showZeroLine?: boolean;
+  allowZoom?: boolean;
+  onSeekX?: (x: number) => void;
   testId?: string;
 }
 
@@ -75,7 +86,6 @@ function computeTicks(minVal: number, maxVal: number, targetTicks = 5): number[]
     return bestTicks;
   }
 
-  // Fallback: evenly divide with 4 rounded intervals
   const fallbackStep = rawStep;
   const fallback: number[] = [];
   for (let i = 0; i < desired; i++) {
@@ -95,9 +105,6 @@ function formatTick(val: number): string {
   return val.toFixed(3).replace(/\.?0+$/, '');
 }
 
-/**
- * Min-max envelope decimation so plotting 10,000 samples stays fast and preserves peaks.
- */
 function decimateIndices(n: number, maxBuckets: number): number[] {
   if (n <= maxBuckets) {
     return Array.from({ length: n }, (_, i) => i);
@@ -112,6 +119,15 @@ function decimateIndices(n: number, maxBuckets: number): number[] {
   return indices;
 }
 
+function isMonotonicIncreasing(arr: readonly number[]): boolean {
+  if (arr.length <= 1) return true;
+  const step = Math.max(1, Math.floor(arr.length / 24));
+  for (let i = step; i < arr.length; i += step) {
+    if (arr[i] < arr[i - step]) return false;
+  }
+  return arr[arr.length - 1] >= arr[0];
+}
+
 export const SignalChart: React.FC<SignalChartProps> = ({
   title,
   subtitle,
@@ -119,6 +135,7 @@ export const SignalChart: React.FC<SignalChartProps> = ({
   yLabel,
   series,
   markers = [],
+  cursor = null,
   yDomain,
   xDomain,
   height = 240,
@@ -126,11 +143,15 @@ export const SignalChart: React.FC<SignalChartProps> = ({
   xUnit = '',
   yUnit = '',
   showZeroLine = true,
+  allowZoom = true,
+  onSeekX,
   testId,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(560);
   const [hoverX, setHoverX] = useState<number | null>(null);
+  const [zoomDomain, setZoomDomain] = useState<[number, number] | null>(null);
+  const [dragState, setDragState] = useState<{ startPx: number; endPx: number } | null>(null);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -152,7 +173,7 @@ export const SignalChart: React.FC<SignalChartProps> = ({
   const plotW = Math.max(40, width - padLeft - padRight);
   const plotH = Math.max(60, height - padTop - padBottom);
 
-  const bounds = useMemo(() => {
+  const baseBounds = useMemo(() => {
     let minX = Infinity;
     let maxX = -Infinity;
     let minY = Infinity;
@@ -187,11 +208,15 @@ export const SignalChart: React.FC<SignalChartProps> = ({
     const spanX = Math.max(1e-9, maxX - minX);
     const spanY = Math.max(1e-9, maxY - minY);
 
-    const finalX: [number, number] = xDomain ?? [minX, maxX === minX ? minX + 1 : maxX];
+    const finalX: [number, number] = xDomain
+      ? [xDomain[0], xDomain[1]]
+      : [minX, maxX === minX ? minX + 1 : maxX];
     const hasBars = series.some((s) => s.type === 'bar');
     const yPadTop = spanY * 0.12;
     const yPadBottom = hasBars && minY >= 0 ? 0 : spanY * 0.1;
-    const finalY: [number, number] = yDomain ?? [minY - yPadBottom, maxY + yPadTop];
+    const finalY: [number, number] = yDomain
+      ? [yDomain[0], yDomain[1]]
+      : [minY - yPadBottom, maxY + yPadTop];
 
     if (finalY[1] - finalY[0] < 1e-9) {
       finalY[0] -= 0.5;
@@ -202,7 +227,6 @@ export const SignalChart: React.FC<SignalChartProps> = ({
       finalX[1] += 0.5;
     }
 
-    // Keep bars slightly padded on edges if xDomain not set
     if (!xDomain && hasBars) {
       finalX[0] -= spanX * 0.04;
       finalX[1] += spanX * 0.04;
@@ -211,10 +235,72 @@ export const SignalChart: React.FC<SignalChartProps> = ({
     return { xMin: finalX[0], xMax: finalX[1], yMin: finalY[0], yMax: finalY[1] };
   }, [series, xDomain, yDomain, showZeroLine]);
 
+  // Clear stale zoom if the explicit full xDomain changes meaningfully
+  const prevBaseXRef = useRef<[number, number] | null>(null);
+  useEffect(() => {
+    if (!xDomain) return;
+    const prev = prevBaseXRef.current;
+    prevBaseXRef.current = [xDomain[0], xDomain[1]];
+    if (
+      prev &&
+      (Math.abs(prev[0] - xDomain[0]) > 1e-6 || Math.abs(prev[1] - xDomain[1]) > 1e-6)
+    ) {
+      setZoomDomain(null);
+    }
+  }, [xDomain]);
+
+  const bounds = useMemo(() => {
+    if (!zoomDomain) return baseBounds;
+    const zMin = Math.max(baseBounds.xMin, Math.min(zoomDomain[0], zoomDomain[1]));
+    const zMax = Math.min(baseBounds.xMax, Math.max(zoomDomain[0], zoomDomain[1]));
+    const fullSpan = baseBounds.xMax - baseBounds.xMin;
+    if (zMax - zMin < Math.max(1e-9, fullSpan * 0.005)) return baseBounds;
+    return { ...baseBounds, xMin: zMin, xMax: zMax };
+  }, [baseBounds, zoomDomain]);
+
+  const isZoomed = zoomDomain !== null;
+
   const toPxX = (xv: number) =>
     padLeft + ((xv - bounds.xMin) / Math.max(1e-12, bounds.xMax - bounds.xMin)) * plotW;
   const toPxY = (yv: number) =>
     padTop + plotH - ((yv - bounds.yMin) / Math.max(1e-12, bounds.yMax - bounds.yMin)) * plotH;
+  const pxToDataX = (px: number) =>
+    bounds.xMin + ((px - padLeft) / plotW) * (bounds.xMax - bounds.xMin);
+
+  const handleZoomIn = () => {
+    const center = (bounds.xMin + bounds.xMax) / 2;
+    const half = (bounds.xMax - bounds.xMin) * 0.3;
+    const minSpan = (baseBounds.xMax - baseBounds.xMin) * 0.02;
+    const clampedHalf = Math.max(half, minSpan / 2);
+    setZoomDomain([
+      Math.max(baseBounds.xMin, center - clampedHalf),
+      Math.min(baseBounds.xMax, center + clampedHalf),
+    ]);
+  };
+
+  const handleZoomOut = () => {
+    if (!zoomDomain) return;
+    const fullSpan = baseBounds.xMax - baseBounds.xMin;
+    const center = (bounds.xMin + bounds.xMax) / 2;
+    const half = (bounds.xMax - bounds.xMin) * 0.85;
+    if (half * 2 >= fullSpan * 0.96) {
+      setZoomDomain(null);
+      return;
+    }
+    let nextMin = center - half;
+    let nextMax = center + half;
+    if (nextMin < baseBounds.xMin) {
+      nextMax += baseBounds.xMin - nextMin;
+      nextMin = baseBounds.xMin;
+    }
+    if (nextMax > baseBounds.xMax) {
+      nextMin -= nextMax - baseBounds.xMax;
+      nextMax = baseBounds.xMax;
+    }
+    setZoomDomain([Math.max(baseBounds.xMin, nextMin), Math.min(baseBounds.xMax, nextMax)]);
+  };
+
+  const handleResetZoom = () => setZoomDomain(null);
 
   const xTicks = useMemo(
     () => computeTicks(bounds.xMin, bounds.xMax, Math.min(7, Math.max(4, Math.floor(plotW / 80)))),
@@ -230,23 +316,54 @@ export const SignalChart: React.FC<SignalChartProps> = ({
     return toPxY(clamped);
   }, [bounds.yMin, bounds.yMax, plotH]);
 
+  const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (e.button !== 0) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const relX = e.clientX - rect.left;
+    if (relX < padLeft || relX > width - padRight) return;
+    if (!allowZoom && !onSeekX) return;
+    const clampedPx = Math.max(padLeft, Math.min(width - padRight, relX));
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setDragState({ startPx: clampedPx, endPx: clampedPx });
+  };
+
   const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     const relX = e.clientX - rect.left;
+    if (dragState) {
+      const clampedPx = Math.max(padLeft, Math.min(width - padRight, relX));
+      setDragState({ ...dragState, endPx: clampedPx });
+      setHoverX(null);
+      return;
+    }
     if (relX < padLeft || relX > width - padRight) {
       setHoverX(null);
       return;
     }
-    const dataX = bounds.xMin + ((relX - padLeft) / plotW) * (bounds.xMax - bounds.xMin);
-    setHoverX(dataX);
+    setHoverX(pxToDataX(relX));
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!dragState) return;
+    const dist = Math.abs(dragState.endPx - dragState.startPx);
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    if (allowZoom && dist >= 10) {
+      const x1 = pxToDataX(Math.min(dragState.startPx, dragState.endPx));
+      const x2 = pxToDataX(Math.max(dragState.startPx, dragState.endPx));
+      setZoomDomain([x1, x2]);
+    } else if (onSeekX && dist < 8) {
+      onSeekX(pxToDataX(dragState.endPx));
+    }
+    setDragState(null);
   };
 
   const hoverReadout = useMemo(() => {
-    if (hoverX === null || series.length === 0) return null;
-    const primary = series[0];
-    if (!primary.x.length) return null;
+    if (hoverX === null || dragState || series.length === 0) return null;
+    const primary = series.find((s) => s.x.length > 0);
+    if (!primary || !primary.x.length) return null;
 
-    // Nearest index search
     let bestIdx = 0;
     let bestDist = Infinity;
     for (let i = 0; i < primary.x.length; i++) {
@@ -258,8 +375,11 @@ export const SignalChart: React.FC<SignalChartProps> = ({
     }
     const snapX = primary.x[bestIdx];
     const items = series.map((s) => {
+      if (!s.x.length) {
+        return { label: s.label, color: s.color, value: null as number | null };
+      }
       let sIdx = bestIdx;
-      if (s.x.length !== primary.x.length) {
+      if (s.x.length !== primary.x.length || s.x[bestIdx] !== snapX) {
         let minD = Infinity;
         for (let j = 0; j < s.x.length; j++) {
           const dj = Math.abs(s.x[j] - snapX);
@@ -282,45 +402,96 @@ export const SignalChart: React.FC<SignalChartProps> = ({
       pxX: toPxX(snapX),
       items,
     };
-  }, [hoverX, series, bounds.xMin, bounds.xMax, plotW]);
+  }, [hoverX, dragState, series, bounds.xMin, bounds.xMax, plotW]);
 
   const reactId = React.useId();
   const clipId = `clip-${reactId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+
+  const cursorPx = cursor && Number.isFinite(cursor.x) ? toPxX(cursor.x) : null;
+  const cursorVisible =
+    cursorPx !== null && cursorPx >= padLeft - 1 && cursorPx <= width - padRight + 1;
 
   return (
     <div
       ref={containerRef}
       data-testid={testId}
+      data-zoomed={isZoomed ? 'true' : 'false'}
       className="flex flex-col rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden"
     >
-      {/* Header & Inline Legend */}
-      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-4 pt-3 pb-2 border-b border-slate-100 dark:border-slate-800/70">
-        <div className="min-w-0">
-          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 leading-tight truncate">
-            {title}
-          </h3>
-          {subtitle && (
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">{subtitle}</p>
+      {/* Header, Zoom Controls & Compact Wrapped Legend */}
+      <div className="px-4 pt-3 pb-2 border-b border-slate-100 dark:border-slate-800/70 space-y-1.5">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 leading-tight">
+              {title}
+            </h3>
+            {subtitle && (
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                {subtitle}
+              </p>
+            )}
+          </div>
+
+          {allowZoom && (
+            <div className="inline-flex items-center gap-0.5 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/70 p-0.5 shrink-0">
+              <button
+                type="button"
+                onClick={handleZoomIn}
+                title="Zoom in horizontally (or drag across plot)"
+                aria-label={`Zoom in ${title}`}
+                data-testid={testId ? `${testId}-zoom-in` : undefined}
+                className="p-1 rounded text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+              >
+                <ZoomIn className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={handleZoomOut}
+                disabled={!isZoomed}
+                title="Zoom out horizontally"
+                aria-label={`Zoom out ${title}`}
+                data-testid={testId ? `${testId}-zoom-out` : undefined}
+                className="p-1 rounded text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+              >
+                <ZoomOut className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+              {isZoomed && (
+                <button
+                  type="button"
+                  onClick={handleResetZoom}
+                  title="Reset zoom (or double-click plot)"
+                  aria-label={`Reset zoom ${title}`}
+                  data-testid={testId ? `${testId}-zoom-reset` : undefined}
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold text-sky-700 dark:text-sky-300 hover:bg-sky-50 dark:hover:bg-sky-950/60 cursor-pointer"
+                >
+                  <Maximize2 className="w-3 h-3" aria-hidden="true" />
+                  Reset
+                </button>
+              )}
+            </div>
           )}
         </div>
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          {series.map((s) => (
-            <span
-              key={s.id}
-              className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300 whitespace-nowrap"
-            >
+
+        {series.length > 0 && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            {series.map((s) => (
               <span
-                className="inline-block w-3 h-0.5 rounded-full"
-                style={{
-                  backgroundColor: s.dashed ? 'transparent' : s.color,
-                  borderTop: s.dashed ? `2px dashed ${s.color}` : undefined,
-                  height: s.type === 'bar' ? '8px' : '2px',
-                }}
-              />
-              {s.label}
-            </span>
-          ))}
-        </div>
+                key={s.id}
+                className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300 whitespace-nowrap"
+              >
+                <span
+                  className="inline-block w-3 h-0.5 rounded-full"
+                  style={{
+                    backgroundColor: s.dashed ? 'transparent' : s.color,
+                    borderTop: s.dashed ? `2px dashed ${s.color}` : undefined,
+                    height: s.type === 'bar' ? '8px' : '2px',
+                  }}
+                />
+                {s.label}
+              </span>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* SVG Plot Area */}
@@ -329,9 +500,17 @@ export const SignalChart: React.FC<SignalChartProps> = ({
           width={width}
           height={height}
           viewBox={`0 0 ${width} ${height}`}
-          className="block w-full h-full cursor-crosshair"
+          className="block w-full h-full cursor-crosshair touch-pan-y"
+          onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
-          onPointerLeave={() => setHoverX(null)}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={() => setDragState(null)}
+          onPointerLeave={() => {
+            if (!dragState) setHoverX(null);
+          }}
+          onDoubleClick={() => {
+            if (isZoomed) handleResetZoom();
+          }}
           role="img"
           aria-label={`${title}: ${yLabel} versus ${xLabel}`}
         >
@@ -477,18 +656,24 @@ export const SignalChart: React.FC<SignalChartProps> = ({
                 );
               }
 
-              // Line or Area with smart min-max decimation for large arrays
+              // Line or Area: slice to visible window when zoomed for crisp high-res inspection
+              const monotonic = isZoomed && isMonotonicIncreasing(s.x);
+              const [visStart, visEnd] = monotonic
+                ? visibleWindowIndices(s.x, bounds.xMin, bounds.xMax)
+                : [0, n];
+              const visLen = Math.max(0, visEnd - visStart);
+
               const maxDrawPts = Math.max(300, Math.floor(plotW * 1.4));
               let dPath = '';
               let started = false;
               let firstValidX = 0;
               let lastValidX = 0;
 
-              if (n > maxDrawPts) {
-                const bucketSize = n / (maxDrawPts / 2);
+              if (visLen > maxDrawPts) {
+                const bucketSize = visLen / (maxDrawPts / 2);
                 for (let b = 0; b < Math.floor(maxDrawPts / 2); b++) {
-                  const start = Math.floor(b * bucketSize);
-                  const end = Math.min(n, Math.floor((b + 1) * bucketSize));
+                  const start = visStart + Math.floor(b * bucketSize);
+                  const end = Math.min(visEnd, visStart + Math.floor((b + 1) * bucketSize));
                   let minIdx = -1;
                   let maxIdx = -1;
                   let minVal = Infinity;
@@ -529,7 +714,7 @@ export const SignalChart: React.FC<SignalChartProps> = ({
                   }
                 }
               } else {
-                for (let i = 0; i < n; i++) {
+                for (let i = visStart; i < visEnd; i++) {
                   const yv = s.y[i];
                   if (yv === null || !Number.isFinite(yv)) {
                     started = false;
@@ -567,8 +752,9 @@ export const SignalChart: React.FC<SignalChartProps> = ({
                     strokeDasharray={s.dashed ? '5 4' : undefined}
                   />
                   {s.showPoints &&
-                    n <= 100 &&
-                    s.x.map((xv, i) => {
+                    visLen <= 100 &&
+                    s.x.slice(visStart, visEnd).map((xv, offset) => {
+                      const i = visStart + offset;
                       const yv = s.y[i];
                       if (yv === null || !Number.isFinite(yv)) return null;
                       return (
@@ -613,6 +799,64 @@ export const SignalChart: React.FC<SignalChartProps> = ({
               );
             })}
 
+            {/* Animated Playback Cursor */}
+            {cursorVisible && cursorPx !== null && (
+              <g data-testid={testId ? `${testId}-cursor` : undefined}>
+                <line
+                  x1={cursorPx}
+                  y1={padTop}
+                  x2={cursorPx}
+                  y2={padTop + plotH}
+                  stroke={cursor?.color ?? '#0284C7'}
+                  strokeWidth={1.75}
+                  strokeOpacity={0.9}
+                />
+                {cursor?.label && (() => {
+                  const badgeW = Math.min(82, cursor.label.length * 6.5 + 10);
+                  const badgeX =
+                    cursorPx > width - padRight - 84 ? cursorPx - badgeW : cursorPx + 4;
+                  const badgeY = markers.length > 0 ? padTop + plotH - 22 : padTop + 4;
+                  return (
+                    <g>
+                      <rect
+                        x={badgeX}
+                        y={badgeY}
+                        width={badgeW}
+                        height={16}
+                        rx={3}
+                        fill={cursor.color ?? '#0284C7'}
+                        fillOpacity={0.92}
+                      />
+                      <text
+                        x={badgeX + badgeW / 2}
+                        y={badgeY + 11}
+                        textAnchor="middle"
+                        fill="#FFFFFF"
+                        className="font-mono text-[9.5px] font-semibold"
+                      >
+                        {cursor.label}
+                      </text>
+                    </g>
+                  );
+                })()}
+              </g>
+            )}
+
+            {/* Drag-to-zoom Selection Box */}
+            {allowZoom && dragState && Math.abs(dragState.endPx - dragState.startPx) >= 4 && (
+              <rect
+                x={Math.min(dragState.startPx, dragState.endPx)}
+                y={padTop}
+                width={Math.abs(dragState.endPx - dragState.startPx)}
+                height={plotH}
+                fill="#0284C7"
+                fillOpacity={0.14}
+                stroke="#0284C7"
+                strokeWidth={1}
+                strokeDasharray="3 2"
+              />
+            )}
+
             {/* Interactive Crosshair */}
             {hoverReadout && (
               <line
@@ -635,6 +879,7 @@ export const SignalChart: React.FC<SignalChartProps> = ({
             className="fill-slate-600 dark:fill-slate-400 text-[11px] font-medium"
           >
             {xLabel}
+            {isZoomed ? ' (zoomed)' : ''}
           </text>
           <text
             x={14}

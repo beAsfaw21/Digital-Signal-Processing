@@ -4,6 +4,8 @@ import { SignalChart } from '../components/SignalChart';
 import { ColabCodePanel, MetricTile, SliderControl } from '../components/LabUI';
 import { ExperimentGuide } from '../components/ExperimentGuide';
 import { SIGNAL_COLORS } from '../components/signalColors';
+import { AnimationControlsBar, usePlaybackAnimation } from '../components/AnimationControls';
+import { computeHistogramSampleCount } from '../dsp/animation';
 import {
   generateGaussianWhite,
   generateUniformRange,
@@ -88,6 +90,61 @@ export const CourseExp2Distributions: React.FC = () => {
       uDomain: [uMinX, uMaxX] as [number, number],
     };
   }, [sampleSize, gaussMean, gaussVar, safeLow, safeHigh, seed, uTheory]);
+
+  const animSource = useMemo(() => {
+    const g10k = generateGaussianWhite(10000, gaussVar, seed, gaussMean);
+    const u10k = generateUniformRange(10000, safeLow, safeHigh, seed + 503);
+    const gPeakPdf = gaussianPDF(gaussMean, gaussMean, gaussVar);
+    const uPeakPdf = 1 / Math.max(1e-6, safeHigh - safeLow);
+    const gHist100 = computeHistogram(g10k.slice(0, 100), 14);
+    const gHist1k = computeHistogram(g10k.slice(0, 1000), 24);
+    const gHist10k = computeHistogram(g10k, 32);
+    const uHist100 = computeHistogram(u10k.slice(0, 100), 14);
+    const uHist1k = computeHistogram(u10k.slice(0, 1000), 24);
+    const uHist10k = computeHistogram(u10k, 32);
+    const maxOf = (arr: readonly number[]) => arr.reduce((m, v) => (v > m ? v : m), 0);
+    const gYMax = Math.max(
+      gPeakPdf * 1.45,
+      maxOf(gHist100.density) * 1.15,
+      maxOf(gHist1k.density) * 1.15,
+      maxOf(gHist10k.density) * 1.15
+    );
+    const uYMax = Math.max(
+      uPeakPdf * 1.45,
+      maxOf(uHist100.density) * 1.15,
+      maxOf(uHist1k.density) * 1.15,
+      maxOf(uHist10k.density) * 1.15
+    );
+    return { g10k, u10k, gYDomain: [0, gYMax] as [number, number], uYDomain: [0, uYMax] as [number, number] };
+  }, [gaussMean, gaussVar, safeLow, safeHigh, seed]);
+
+  const anim = usePlaybackAnimation({
+    durationSec: 7,
+    resetKey: `${gaussMean}-${gaussVar}-${safeLow}-${safeHigh}-${seed}`,
+    defaultMode: 'static',
+  });
+
+  const isAnim = anim.mode === 'animation';
+  const animN = isAnim ? computeHistogramSampleCount(anim.progress, 10000, 100) : sampleSize;
+
+  const animView = useMemo(() => {
+    if (!isAnim) return null;
+    const bins = animN <= 100 ? 14 : animN <= 1000 ? 24 : 32;
+    const gSlice = animSource.g10k.slice(0, animN);
+    const uSlice = animSource.u10k.slice(0, animN);
+    return {
+      gHist: computeHistogram(gSlice, bins),
+      uHist: computeHistogram(uSlice, bins),
+      gStats: computeStats(gSlice),
+      uStats: computeStats(uSlice),
+    };
+  }, [isAnim, animN, animSource]);
+
+  const activeN = isAnim ? animN : sampleSize;
+  const activeGHist = animView ? animView.gHist : analysis.gHist;
+  const activeUHist = animView ? animView.uHist : analysis.uHist;
+  const activeGStats = animView ? animView.gStats : analysis.gStats;
+  const activeUStats = animView ? animView.uStats : analysis.uStats;
 
   const handleReset = () => {
     setSampleSize(DEFAULTS.sampleSize);
@@ -236,24 +293,41 @@ export const CourseExp2Distributions: React.FC = () => {
         </aside>
 
         <div className="space-y-4 min-w-0">
+          <AnimationControlsBar
+            mode={anim.mode}
+            onModeChange={anim.setMode}
+            isPlaying={anim.isPlaying}
+            onTogglePlay={anim.togglePlay}
+            onReset={anim.reset}
+            speed={anim.speed}
+            onSpeedChange={anim.setSpeed}
+            progress={anim.progress}
+            onSeek={anim.seek}
+            completed={anim.completed}
+            positionLabel={`N = ${activeN.toLocaleString()} / 10,000`}
+            helperText="Log scale: 100 → 1,000 → 10,000"
+            testIdPrefix="exp2"
+          />
+
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
             <SignalChart
               testId="exp2-gaussian-hist"
-              title={`Gaussian Histogram vs PDF (N = ${sampleSize.toLocaleString()})`}
+              title={`Gaussian Histogram vs PDF (N = ${activeN.toLocaleString()})`}
               subtitle={`Theoretical μ = ${gaussMean.toFixed(2)}, σ² = ${gaussVar.toFixed(2)}`}
               xLabel="Amplitude x"
               yLabel="Probability density"
               xDomain={analysis.gDomain}
+              yDomain={animSource.gYDomain}
               height={260}
               series={[
                 {
                   id: 'g-hist',
                   label: 'Empirical density',
-                  x: analysis.gHist.centers,
-                  y: analysis.gHist.density,
+                  x: activeGHist.centers,
+                  y: activeGHist.density,
                   color: SIGNAL_COLORS.histogram,
                   type: 'bar',
-                  barWidth: analysis.gHist.binWidth * 0.9,
+                  barWidth: activeGHist.binWidth * 0.9,
                   opacity: 0.65,
                 },
                 {
@@ -269,21 +343,22 @@ export const CourseExp2Distributions: React.FC = () => {
 
             <SignalChart
               testId="exp2-uniform-hist"
-              title={`Uniform Histogram vs PDF (N = ${sampleSize.toLocaleString()})`}
+              title={`Uniform Histogram vs PDF (N = ${activeN.toLocaleString()})`}
               subtitle={`Theoretical μ = ${uTheory.mean.toFixed(2)}, σ² = ${uTheory.variance.toFixed(3)}`}
               xLabel="Amplitude x"
               yLabel="Probability density"
               xDomain={analysis.uDomain}
+              yDomain={animSource.uYDomain}
               height={260}
               series={[
                 {
                   id: 'u-hist',
                   label: 'Empirical density',
-                  x: analysis.uHist.centers,
-                  y: analysis.uHist.density,
+                  x: activeUHist.centers,
+                  y: activeUHist.density,
                   color: SIGNAL_COLORS.uniform,
                   type: 'bar',
-                  barWidth: analysis.uHist.binWidth * 0.9,
+                  barWidth: activeUHist.binWidth * 0.9,
                   opacity: 0.65,
                 },
                 {
@@ -301,23 +376,23 @@ export const CourseExp2Distributions: React.FC = () => {
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <MetricTile
               label="Gaussian Sample Mean μ̂"
-              value={analysis.gStats.mean.toFixed(4)}
-              sublabel={`Error: ${Math.abs(analysis.gStats.mean - gaussMean).toFixed(4)}`}
+              value={activeGStats.mean.toFixed(4)}
+              sublabel={`Error: ${Math.abs(activeGStats.mean - gaussMean).toFixed(4)}`}
             />
             <MetricTile
               label="Gaussian Unbiased Var s²"
-              value={analysis.gStats.variance.toFixed(4)}
-              sublabel={`Error: ${Math.abs(analysis.gStats.variance - gaussVar).toFixed(4)}`}
+              value={activeGStats.variance.toFixed(4)}
+              sublabel={`Error: ${Math.abs(activeGStats.variance - gaussVar).toFixed(4)}`}
             />
             <MetricTile
               label="Uniform Sample Mean μ̂"
-              value={analysis.uStats.mean.toFixed(4)}
-              sublabel={`Error: ${Math.abs(analysis.uStats.mean - uTheory.mean).toFixed(4)}`}
+              value={activeUStats.mean.toFixed(4)}
+              sublabel={`Error: ${Math.abs(activeUStats.mean - uTheory.mean).toFixed(4)}`}
             />
             <MetricTile
               label="Uniform Unbiased Var s²"
-              value={analysis.uStats.variance.toFixed(4)}
-              sublabel={`Error: ${Math.abs(analysis.uStats.variance - uTheory.variance).toFixed(4)}`}
+              value={activeUStats.variance.toFixed(4)}
+              sublabel={`Error: ${Math.abs(activeUStats.variance - uTheory.variance).toFixed(4)}`}
             />
           </div>
 

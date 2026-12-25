@@ -1,9 +1,12 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { AlertCircle, Film, RefreshCw, RotateCcw, Upload } from 'lucide-react';
 import { SignalChart } from '../components/SignalChart';
+import { AnimationControlsBar, usePlaybackAnimation } from '../components/AnimationControls';
 import { ColabCodePanel, MetricTile, SliderControl } from '../components/LabUI';
 import { ExperimentGuide } from '../components/ExperimentGuide';
 import { SIGNAL_COLORS } from '../components/signalColors';
+import { computePaddedBounds, progressToCount, slicePrefix } from '../dsp/animation';
+import { autocorrelation, computeSNRdb, computeStats } from '../dsp/math';
 import {
   analyzeBrightnessSequence,
   computeFrameLuminance,
@@ -139,6 +142,121 @@ export const CourseExp5Video: React.FC = () => {
   const analysis = useMemo(() => {
     return analyzeBrightnessSequence(activeSequence, noiseVar, safeMaxLag, seed + 300, norm);
   }, [activeSequence, noiseVar, safeMaxLag, seed, norm]);
+
+  const anim = usePlaybackAnimation({
+    durationSec: 7,
+    resetKey: `${sourceMode}-${preset}-${uploadedName ?? ''}-${noiseVar}-${safeMaxLag}-${norm}-${seed}`,
+    defaultMode: 'static',
+  });
+
+  const isAnim = anim.mode === 'animation';
+  const totalFrames = analysis.frames.length;
+  const frameCount = isAnim ? progressToCount(anim.progress, totalFrames, 1) : totalFrames;
+  const activeFrameIdx = Math.max(0, frameCount - 1);
+
+  const visibleFrames = isAnim ? slicePrefix(analysis.frames, frameCount) : analysis.frames;
+  const visibleClean = isAnim
+    ? slicePrefix(analysis.cleanBrightness, frameCount)
+    : analysis.cleanBrightness;
+  const visibleNoisy = isAnim
+    ? slicePrefix(analysis.noisyBrightness, frameCount)
+    : analysis.noisyBrightness;
+
+  const currentLumRaw = analysis.noisyBrightness[activeFrameIdx] ?? 128;
+  const currentLumByte = Math.max(0, Math.min(255, Math.round(currentLumRaw)));
+
+  // Accumulated autocorrelation computed over observed frames 0..frameCount
+  const displayStats = useMemo(() => {
+    if (!isAnim || frameCount === totalFrames) {
+      return {
+        cleanStats: analysis.cleanStats,
+        noisyStats: analysis.noisyStats,
+        snrDb: analysis.snrDb,
+        lags: analysis.lags,
+        cleanAutocorr: analysis.cleanAutocorr,
+        noisyAutocorr: analysis.noisyAutocorr,
+        zeroLagNoisy: analysis.zeroLagNoisy,
+        lag1Clean: analysis.lag1Clean,
+        lag1Noisy: analysis.lag1Noisy,
+      };
+    }
+
+    const cleanPrefix = analysis.cleanBrightness.slice(0, frameCount);
+    const noisyPrefix = analysis.noisyBrightness.slice(0, frameCount);
+    const noisePrefix = analysis.noise.slice(0, frameCount);
+
+    const cleanStats =
+      frameCount >= 2
+        ? computeStats(cleanPrefix)
+        : { mean: cleanPrefix[0] ?? 0, variance: 0, stdDev: 0 };
+    const noisyStats =
+      frameCount >= 2
+        ? computeStats(noisyPrefix)
+        : { mean: noisyPrefix[0] ?? 0, variance: 0, stdDev: 0 };
+
+    const cleanCentered = cleanPrefix.map((v) => v - cleanStats.mean);
+    const noisyCentered = noisyPrefix.map((v) => v - noisyStats.mean);
+    const snrDb =
+      frameCount >= 2
+        ? noiseVar <= 1e-12
+          ? 60
+          : computeSNRdb(cleanCentered, noisePrefix)
+        : NaN;
+
+    if (frameCount < 16) {
+      const zeroClean = norm === 'normalized' ? 1 : 0;
+      const zeroNoisy = norm === 'normalized' ? 1 : 0;
+      return {
+        cleanStats,
+        noisyStats,
+        snrDb,
+        lags: [0],
+        cleanAutocorr: [zeroClean],
+        noisyAutocorr: [zeroNoisy],
+        zeroLagNoisy: zeroNoisy,
+        lag1Clean: 0,
+        lag1Noisy: 0,
+      };
+    }
+
+    const lagCap = Math.max(1, Math.min(safeMaxLag, frameCount - 2));
+    const acCleanFull = autocorrelation(cleanCentered, lagCap, norm);
+    const acNoisyFull = autocorrelation(noisyCentered, lagCap, norm);
+    const lags = acCleanFull.lags.slice(lagCap);
+    const cleanAutocorr = acCleanFull.values.slice(lagCap);
+    const noisyAutocorr = acNoisyFull.values.slice(lagCap);
+
+    return {
+      cleanStats,
+      noisyStats,
+      snrDb,
+      lags,
+      cleanAutocorr,
+      noisyAutocorr,
+      zeroLagNoisy: noisyAutocorr[0] ?? 0,
+      lag1Clean: cleanAutocorr[1] ?? 0,
+      lag1Noisy: noisyAutocorr[1] ?? 0,
+    };
+  }, [isAnim, frameCount, totalFrames, analysis, noiseVar, safeMaxLag, norm]);
+
+  const brightnessYDomain = useMemo(
+    () =>
+      computePaddedBounds([analysis.noisyBrightness, analysis.cleanBrightness], {
+        padTop: 0.1,
+        padBottom: 0.1,
+      }),
+    [analysis.noisyBrightness, analysis.cleanBrightness]
+  );
+
+  const autocorrYDomain = useMemo(
+    () =>
+      computePaddedBounds([analysis.cleanAutocorr, analysis.noisyAutocorr], {
+        includeZero: true,
+        padTop: 0.14,
+        padBottom: 0.14,
+      }),
+    [analysis.cleanAutocorr, analysis.noisyAutocorr]
+  );
 
   const handleReset = () => {
     setSourceMode('synthetic');
@@ -347,22 +465,67 @@ export const CourseExp5Video: React.FC = () => {
         </aside>
 
         <div className="space-y-4 min-w-0">
+          <AnimationControlsBar
+            testIdPrefix="exp5b"
+            mode={anim.mode}
+            onModeChange={anim.setMode}
+            isPlaying={anim.isPlaying}
+            onTogglePlay={anim.togglePlay}
+            onReset={anim.reset}
+            speed={anim.speed}
+            onSpeedChange={anim.setSpeed}
+            progress={anim.progress}
+            onSeek={anim.seek}
+            completed={anim.completed}
+            positionLabel={`Frame ${frameCount} / ${totalFrames}`}
+            helperText="Autocorrelation accumulates as frames arrive"
+            extraIndicator={
+              <span
+                className="inline-flex items-center gap-1.5"
+                data-testid="exp5b-luminance-swatch"
+                title={`Current frame luminance: ${currentLumByte} / 255`}
+              >
+                <span
+                  className="inline-block w-3.5 h-3.5 rounded-sm border border-slate-400 dark:border-slate-500 shrink-0"
+                  style={{
+                    backgroundColor: `rgb(${currentLumByte}, ${currentLumByte}, ${currentLumByte})`,
+                  }}
+                  aria-hidden="true"
+                />
+                <span className="text-[10px] font-mono text-slate-600 dark:text-slate-300">
+                  Y={currentLumByte}
+                </span>
+              </span>
+            }
+          />
+
           <SignalChart
             testId="exp5b-brightness-chart"
             title="Average Frame Brightness b[n] vs Frame Number"
-            subtitle={`${activeSequence.length} frames · ${
+            subtitle={`${frameCount} / ${totalFrames} frames · ${
               sourceMode === 'upload' && uploadedName ? uploadedName : `Synthetic (${preset})`
             } · 8-bit luminance scale (0–255)`}
             xLabel="Frame number n"
             yLabel="Mean brightness (0–255)"
             height={250}
             showZeroLine={false}
+            xDomain={[0, Math.max(1, totalFrames - 1)]}
+            yDomain={brightnessYDomain}
+            cursor={
+              isAnim
+                ? {
+                    x: activeFrameIdx,
+                    label: `f=${activeFrameIdx}`,
+                    color: SIGNAL_COLORS.received,
+                  }
+                : null
+            }
             series={[
               {
                 id: 'noisy',
                 label: 'Noisy b[n] + w[n]',
-                x: analysis.frames,
-                y: analysis.noisyBrightness,
+                x: visibleFrames,
+                y: visibleNoisy,
                 color: SIGNAL_COLORS.received,
                 strokeWidth: 1.4,
                 opacity: 0.9,
@@ -370,8 +533,8 @@ export const CourseExp5Video: React.FC = () => {
               {
                 id: 'clean',
                 label: 'Original b[n]',
-                x: analysis.frames,
-                y: analysis.cleanBrightness,
+                x: visibleFrames,
+                y: visibleClean,
                 color: SIGNAL_COLORS.transmitted,
                 strokeWidth: 1.85,
               },
@@ -385,24 +548,30 @@ export const CourseExp5Video: React.FC = () => {
                 ? 'Normalized Autocorrelation ρ_b[k] of Mean-Removed Brightness'
                 : 'Biased Autocorrelation R̂_b[k] of Mean-Removed Brightness'
             }
-            subtitle={`Zero-lag R/ρ = ${analysis.zeroLagNoisy.toFixed(3)} · Mean removed before correlation`}
+            subtitle={
+              isAnim && frameCount < 16
+                ? `Collecting initial frames (${frameCount}/16) before estimating autocorrelation…`
+                : `Zero-lag R/ρ = ${displayStats.zeroLagNoisy.toFixed(3)} · Estimated from ${frameCount} observed frames`
+            }
             xLabel="Frame lag k (frames)"
             yLabel={norm === 'normalized' ? 'ρ_b[k]' : 'R̂_b[k]'}
             height={250}
+            xDomain={[0, safeMaxLag]}
+            yDomain={autocorrYDomain}
             series={[
               {
                 id: 'ac-clean',
                 label: 'Original sequence',
-                x: analysis.lags,
-                y: analysis.cleanAutocorr,
+                x: displayStats.lags,
+                y: displayStats.cleanAutocorr,
                 color: SIGNAL_COLORS.transmitted,
                 strokeWidth: 1.8,
               },
               {
                 id: 'ac-noisy',
                 label: 'With sensor noise',
-                x: analysis.lags,
-                y: analysis.noisyAutocorr,
+                x: displayStats.lags,
+                y: displayStats.noisyAutocorr,
                 color: SIGNAL_COLORS.correlation,
                 strokeWidth: 1.9,
               },
@@ -412,23 +581,29 @@ export const CourseExp5Video: React.FC = () => {
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <MetricTile
               label="Original Mean / Var"
-              value={analysis.cleanStats.mean.toFixed(2)}
-              sublabel={`s² = ${analysis.cleanStats.variance.toFixed(2)} (ddof = 1)`}
+              value={displayStats.cleanStats.mean.toFixed(2)}
+              sublabel={`s² = ${displayStats.cleanStats.variance.toFixed(2)} (ddof = 1)`}
             />
             <MetricTile
               label="Noisy Mean / Var"
-              value={analysis.noisyStats.mean.toFixed(2)}
-              sublabel={`s² = ${analysis.noisyStats.variance.toFixed(2)} (σ = ${analysis.noisyStats.stdDev.toFixed(2)})`}
+              value={displayStats.noisyStats.mean.toFixed(2)}
+              sublabel={`s² = ${displayStats.noisyStats.variance.toFixed(2)} (σ = ${displayStats.noisyStats.stdDev.toFixed(2)})`}
             />
             <MetricTile
               label="AC Brightness SNR"
-              value={noiseVar === 0 ? '∞' : `${analysis.snrDb.toFixed(1)} dB`}
+              value={
+                noiseVar === 0
+                  ? '∞'
+                  : Number.isFinite(displayStats.snrDb)
+                    ? `${displayStats.snrDb.toFixed(1)} dB`
+                    : '—'
+              }
               sublabel={`Noise σ_w² = ${noiseVar.toFixed(0)}`}
             />
             <MetricTile
               label="Lag-1 Correlation"
-              value={analysis.lag1Noisy.toFixed(3)}
-              sublabel={`Clean: ${analysis.lag1Clean.toFixed(3)}`}
+              value={displayStats.lag1Noisy.toFixed(3)}
+              sublabel={`Clean: ${displayStats.lag1Clean.toFixed(3)}`}
             />
           </div>
 
