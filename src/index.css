@@ -12,6 +12,10 @@
     scroll-behavior: smooth;
   }
 
+  html.dark {
+    color-scheme: dark;
+  }
+
   /* Custom refined range slider */
   input[type="range"].dsp-slider {
     -webkit-appearance: none;

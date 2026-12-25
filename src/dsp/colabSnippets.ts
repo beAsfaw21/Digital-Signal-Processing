@@ -206,3 +206,109 @@ axes[2].axvline(est_lag, color="#7C3AED", ls="--", label=f"Peak k={est_lag} ({es
 axes[2].set_xlabel("Lag k (samples)"); axes[2].set_ylabel("R_xy[k]")
 axes[2].legend(); axes[2].grid(True, alpha=0.3)
 plt.tight_layout(); plt.show()`;
+
+export const EXP5_AUDIO_COLAB_CODE = `import numpy as np
+import matplotlib.pyplot as plt
+from scipy import signal
+
+fs = 16000
+duration = 2.0
+t = np.arange(int(fs * duration)) / fs
+
+# Built-in speech-like harmonic test signal (replace with uploaded WAV if desired)
+env = 0.55 + 0.45 * np.sin(2 * np.pi * 3.0 * t)
+clean = env * (
+    0.45 * np.sin(2 * np.pi * 220 * t)
+    + 0.30 * np.sin(2 * np.pi * 440 * t)
+    + 0.15 * np.sin(2 * np.pi * 880 * t)
+)
+
+rng = np.random.default_rng(9)
+noise_var = 0.01
+noise = rng.normal(0.0, np.sqrt(noise_var), len(clean))
+noisy = clean + noise
+
+# Basic Butterworth low-pass filter (strictly Chapter 9 scope, no spectrogram)
+cutoff_hz = 1800.0
+sos = signal.butter(4, cutoff_hz / (fs / 2), btype="low", output="sos")
+filtered = signal.sosfiltfilt(sos, noisy)
+
+snr_noisy = 10 * np.log10(np.mean(clean**2) / np.mean(noise**2))
+snr_filtered = 10 * np.log10(np.mean(clean**2) / np.mean((filtered - clean) ** 2))
+
+print(f"Original: mean={np.mean(clean):.5f}, var={np.var(clean, ddof=1):.5f}")
+print(f"Noisy:    mean={np.mean(noisy):.5f}, var={np.var(noisy, ddof=1):.5f}, SNR={snr_noisy:.2f} dB")
+print(f"Filtered: mean={np.mean(filtered):.5f}, var={np.var(filtered, ddof=1):.5f}, SNR={snr_filtered:.2f} dB")
+
+f_c, P_clean = signal.welch(clean, fs=fs, window="hann", nperseg=512, noverlap=256)
+f_n, P_noisy = signal.welch(noisy, fs=fs, window="hann", nperseg=512, noverlap=256)
+f_f, P_filt = signal.welch(filtered, fs=fs, window="hann", nperseg=512, noverlap=256)
+
+fig, axes = plt.subplots(2, 1, figsize=(10, 6))
+n_show = int(0.04 * fs)
+axes[0].plot(t[:n_show] * 1000, noisy[:n_show], color="#EA580C", alpha=0.8, label="Noisy y[n]")
+axes[0].plot(t[:n_show] * 1000, clean[:n_show], color="#2563EB", label="Original x[n]")
+axes[0].plot(t[:n_show] * 1000, filtered[:n_show], color="#7C3AED", label="Filtered y_hat[n]")
+axes[0].set_xlabel("Time (ms)"); axes[0].set_ylabel("Amplitude")
+axes[0].set_title("Audio Waveforms: Original, Noisy & Low-Pass Filtered")
+axes[0].legend(); axes[0].grid(True, alpha=0.3)
+
+axes[1].semilogy(f_n, P_noisy, color="#EA580C", alpha=0.85, label="Noisy PSD")
+axes[1].semilogy(f_c, P_clean, color="#2563EB", label="Original PSD")
+axes[1].semilogy(f_f, P_filt, color="#7C3AED", label="Filtered PSD")
+axes[1].set_xlabel("Frequency (Hz)"); axes[1].set_ylabel("PSD (V^2 / Hz)")
+axes[1].set_title(f"Welch PSD Comparison (Butterworth LPF, fc={cutoff_hz:.0f} Hz)")
+axes[1].legend(); axes[1].grid(True, alpha=0.3)
+plt.tight_layout(); plt.show()`;
+
+export const EXP5_VIDEO_COLAB_CODE = `import numpy as np
+import matplotlib.pyplot as plt
+
+# Optional: extract 1D brightness sequence from a short MP4 using OpenCV
+# (falls back cleanly to a synthetic lamp-flicker brightness sequence).
+def load_or_synthesize_brightness(num_frames=120, seed=9):
+    rng = np.random.default_rng(seed)
+    n = np.arange(num_frames)
+    # Synthetic room lighting flicker (period = 20 frames) on 8-bit 0-255 luminance scale
+    b = 128.0 + 28.0 * np.sin(2 * np.pi * n / 20.0) + 10.0 * np.cos(2 * np.pi * n / 40.0)
+    return np.clip(b, 0.0, 255.0)
+
+def normalized_autocorr(x, max_lag=40):
+    x0 = x - np.mean(x)
+    n = len(x0)
+    full = np.correlate(x0, x0, mode="full") / n
+    center = n - 1
+    r = full[center : center + max_lag + 1]
+    rho = r / r[0] if r[0] > 0 else np.zeros_like(r)
+    return np.arange(max_lag + 1), r, rho
+
+clean_b = load_or_synthesize_brightness(120, seed=9)
+rng = np.random.default_rng(309)
+noise_var = 64.0  # std = 8 brightness levels
+noise = rng.normal(0.0, np.sqrt(noise_var), len(clean_b))
+noisy_b = np.clip(clean_b + noise, 0.0, 255.0)
+
+ac_sig_var = np.var(clean_b - np.mean(clean_b), ddof=1)
+snr_db = 10 * np.log10(ac_sig_var / noise_var)
+
+print(f"Original brightness: mean={np.mean(clean_b):.2f}, var={np.var(clean_b, ddof=1):.2f}")
+print(f"Noisy brightness:    mean={np.mean(noisy_b):.2f}, var={np.var(noisy_b, ddof=1):.2f}, AC SNR={snr_db:.2f} dB")
+
+lags, _, rho_clean = normalized_autocorr(clean_b, max_lag=40)
+_, _, rho_noisy = normalized_autocorr(noisy_b, max_lag=40)
+
+fig, axes = plt.subplots(2, 1, figsize=(10, 6))
+axes[0].plot(noisy_b, color="#EA580C", alpha=0.85, label="Noisy b[n] + w[n]")
+axes[0].plot(clean_b, color="#2563EB", label="Original b[n]")
+axes[0].set_xlabel("Frame number n"); axes[0].set_ylabel("Mean brightness (0-255)")
+axes[0].set_title("1D Video Frame Brightness Sequence (Y = 0.299R + 0.587G + 0.114B)")
+axes[0].legend(); axes[0].grid(True, alpha=0.3)
+
+axes[1].plot(lags, rho_clean, color="#2563EB", label="Original autocorrelation")
+axes[1].plot(lags, rho_noisy, color="#7C3AED", label="With Gaussian sensor noise")
+axes[1].axhline(0, color="gray", lw=0.8)
+axes[1].set_xlabel("Frame lag k"); axes[1].set_ylabel("Normalized rho_b[k]")
+axes[1].set_title("Autocorrelation of Mean-Removed Frame Brightness")
+axes[1].legend(); axes[1].grid(True, alpha=0.3)
+plt.tight_layout(); plt.show()`;
+

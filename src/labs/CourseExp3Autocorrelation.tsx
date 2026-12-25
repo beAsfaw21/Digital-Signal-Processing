@@ -294,15 +294,15 @@ export const CourseExp3Autocorrelation: React.FC = () => {
 
           <SignalChart
             testId="exp3-lagshift-chart"
-            title={`Time-Domain Shift Visualization: x[n] vs x[n − ${shiftLag}]`}
-            subtitle={`AR(1) signal with a = ${arCoeff.toFixed(2)} (first 80 samples) · Lag 0 gives perfect overlap`}
+            title={`Original Signal Waveform x[n] vs Shifted Copy x[n − ${shiftLag}]`}
+            subtitle={`AR(1) signal with a = ${arCoeff.toFixed(2)} (first 80 samples) · Lag 0 gives exact alignment & maximum autocorrelation`}
             xLabel="Sample index n"
             yLabel="Amplitude"
             height={210}
             series={[
               {
                 id: 'orig',
-                label: 'x[n]',
+                label: 'Original x[n]',
                 x: data.sliceIdx,
                 y: data.slice,
                 color: SIGNAL_COLORS.transmitted,
@@ -310,7 +310,7 @@ export const CourseExp3Autocorrelation: React.FC = () => {
               },
               {
                 id: 'delayed',
-                label: `x[n − ${shiftLag}]`,
+                label: `Shifted x[n − ${shiftLag}]`,
                 x: data.sliceIdx,
                 y: data.delayed,
                 color: SIGNAL_COLORS.noise,
@@ -322,24 +322,24 @@ export const CourseExp3Autocorrelation: React.FC = () => {
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <MetricTile
-              label="White ρ[0] / ρ[1]"
+              label="White Zero-Lag ρ[0] (Max)"
               value={data.tableRows[0].rho0.toFixed(3)}
-              sublabel={`ρ[1] = ${data.tableRows[0].rho1.toFixed(3)}`}
+              sublabel={`R̂[0] = ${data.tableRows[0].r0.toFixed(3)} · ρ[1] = ${data.tableRows[0].rho1.toFixed(3)}`}
             />
             <MetricTile
-              label="AR(0.5) ρ[1] / ρ[5]"
-              value={data.tableRows[1].rho1.toFixed(3)}
-              sublabel={`ρ[5] = ${data.tableRows[1].rho5.toFixed(3)}`}
+              label="AR(0.5) Zero-Lag R̂[0]"
+              value={data.tableRows[1].r0.toFixed(3)}
+              sublabel={`ρ[1] = ${data.tableRows[1].rho1.toFixed(3)} · ρ[5] = ${data.tableRows[1].rho5.toFixed(3)}`}
             />
             <MetricTile
-              label={`AR(${arCoeff.toFixed(2)}) R̂[0] (Power)`}
+              label={`AR(${arCoeff.toFixed(2)}) Zero-Lag R̂[0]`}
               value={data.tableRows[2].r0.toFixed(3)}
-              sublabel={`Theo σ_x² = ${data.tableRows[2].theoVar.toFixed(3)}`}
+              sublabel={`Max ρ[0] = ${data.tableRows[2].rho0.toFixed(3)} · Theo ${data.tableRows[2].theoVar.toFixed(3)}`}
             />
             <MetricTile
-              label={`AR(${arCoeff.toFixed(2)}) ρ[1] / ρ[10]`}
-              value={data.tableRows[2].rho1.toFixed(3)}
-              sublabel={`ρ[10] = ${data.tableRows[2].rho10.toFixed(3)}`}
+              label={`AR(${arCoeff.toFixed(2)}) ${mode === 'normalized' ? 'Max |ρ[k≥1]|' : 'Max |R̂[k≥1]|'}`}
+              value={Math.max(...data.adjVals.slice(1).map(Math.abs)).toFixed(3)}
+              sublabel={`ρ[1] = ${data.tableRows[2].rho1.toFixed(3)} · ρ[10] = ${data.tableRows[2].rho10.toFixed(3)}`}
             />
           </div>
 

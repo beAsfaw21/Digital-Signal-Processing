@@ -2,26 +2,35 @@ import React, { useEffect, useState } from 'react';
 import { Download, Menu, Moon, Sun, X } from 'lucide-react';
 import { SIGNAL_COLOR_LEGEND } from './components/signalColors';
 import { COLAB_NOTEBOOK_FILENAME, COLAB_NOTEBOOK_URL } from './dsp/colabSnippets';
+import { CourseIntroTheory } from './labs/CourseIntroTheory';
 import { CourseExp1Generation } from './labs/CourseExp1Generation';
 import { CourseExp2Distributions } from './labs/CourseExp2Distributions';
 import { CourseExp3Autocorrelation } from './labs/CourseExp3Autocorrelation';
 import { CourseExp4Psd } from './labs/CourseExp4Psd';
-import { CourseExp5Radar } from './labs/CourseExp5Radar';
+import {
+  CourseExp5Investigation,
+  type Exp5SubLabId,
+} from './labs/CourseExp5Investigation';
+import { CourseApplications } from './labs/CourseApplications';
 import { CourseReportLab } from './labs/CourseReportLab';
 
-type LabId = 'exp1' | 'exp2' | 'exp3' | 'exp4' | 'exp5' | 'report';
+type LabId = 'intro' | 'exp1' | 'exp2' | 'exp3' | 'exp4' | 'exp5' | 'apps' | 'report';
 
 const NAV_ITEMS: { id: LabId; label: string; title: string }[] = [
+  { id: 'intro', label: 'Intro', title: 'Introduction & Theory' },
   { id: 'exp1', label: 'Exp 1', title: 'Random-Signal Generation' },
   { id: 'exp2', label: 'Exp 2', title: 'Probability Distributions & Statistics' },
   { id: 'exp3', label: 'Exp 3', title: 'Autocorrelation Analysis' },
   { id: 'exp4', label: 'Exp 4', title: 'Power Spectral Density (Welch)' },
-  { id: 'exp5', label: 'Exp 5', title: 'Radar Target Detection' },
-  { id: 'report', label: 'Report', title: 'Mapping, Report & Colab Download' },
+  { id: 'exp5', label: 'Exp 5', title: 'Independent Practical Investigation (5A/5B/5C)' },
+  { id: 'apps', label: 'Apps', title: 'Real-World Applications' },
+  { id: 'report', label: 'Report', title: 'Results, Conclusions & Colab Download' },
 ];
 
 export function App() {
-  const [activeLab, setActiveLab] = useState<LabId>('exp1');
+  const [activeLab, setActiveLab] = useState<LabId>('intro');
+  const [exp5SubLab, setExp5SubLab] = useState<Exp5SubLabId>('audio');
+  const [exp5Key, setExp5Key] = useState(0);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [dark, setDark] = useState<boolean>(() => {
     try {
@@ -46,8 +55,12 @@ export function App() {
     }
   }, [dark]);
 
-  const handleSelectLab = (id: LabId) => {
+  const handleSelectLab = (id: LabId, subLab?: Exp5SubLabId) => {
     setActiveLab(id);
+    if (id === 'exp5' && subLab) {
+      setExp5SubLab(subLab);
+      setExp5Key((k) => k + 1);
+    }
     setMobileMenuOpen(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -56,18 +69,18 @@ export function App() {
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900 dark:bg-[#0B1120] dark:text-slate-100">
       {/* Single-row, 3-zone sticky header (56px tall) */}
       <header className="sticky top-0 z-30 h-14 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-[#0B1120]/95 backdrop-blur-sm print:hidden">
-        <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-4 md:gap-8">
+        <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-3 lg:gap-6">
           {/* Zone 1: Brand wordmark */}
           <button
             type="button"
-            onClick={() => handleSelectLab('exp1')}
+            onClick={() => handleSelectLab('intro')}
             className="text-sm font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0 cursor-pointer"
           >
             DSP Group 9
           </button>
 
           {/* Zone 2: Primary navigation (desktop) */}
-          <nav aria-label="Experiments" className="hidden md:flex items-center gap-1">
+          <nav aria-label="Course sections" className="hidden md:flex items-center gap-0.5 lg:gap-1">
             {NAV_ITEMS.map((item) => {
               const active = activeLab === item.id;
               return (
@@ -77,7 +90,7 @@ export function App() {
                   onClick={() => handleSelectLab(item.id)}
                   title={item.title}
                   aria-current={active ? 'page' : undefined}
-                  className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`px-2.5 lg:px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     active
                       ? 'bg-slate-900 text-white dark:bg-sky-500 dark:text-slate-950'
                       : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
@@ -139,7 +152,7 @@ export function App() {
                   }`}
                 >
                   <span>{item.label}</span>
-                  <span className="font-normal opacity-80">{item.title}</span>
+                  <span className="font-normal opacity-80 truncate ml-3">{item.title}</span>
                 </button>
               );
             })}
@@ -159,33 +172,19 @@ export function App() {
 
       {/* Main Content */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 space-y-6 min-w-0">
-        {/* Compact lab orientation row */}
-        {activeLab === 'exp1' && (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] px-4 py-3">
-            <div className="min-w-0">
-              <h1 className="text-sm font-semibold text-slate-900 dark:text-white">
-                Chapter 9: Discrete-Time Random Signals &amp; Radar Target Detection
-              </h1>
-              <p className="text-xs text-slate-600 dark:text-slate-400">
-                Interactive companion to the Group 9 project guideline and teaching notes · Seed = 9
-                for reproducibility.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => handleSelectLab('exp5')}
-              className="inline-flex items-center px-3 py-1.5 text-xs font-semibold rounded-md border border-purple-200 dark:border-purple-900/70 bg-purple-50 dark:bg-purple-950/40 text-purple-800 dark:text-purple-300 hover:bg-purple-100 dark:hover:bg-purple-900/50 cursor-pointer whitespace-nowrap shrink-0"
-            >
-              Jump to Exp 5: Radar Detection
-            </button>
-          </div>
+        {activeLab === 'intro' && (
+          <CourseIntroTheory onNavigate={(id) => handleSelectLab(id)} />
         )}
-
         {activeLab === 'exp1' && <CourseExp1Generation />}
         {activeLab === 'exp2' && <CourseExp2Distributions />}
         {activeLab === 'exp3' && <CourseExp3Autocorrelation />}
         {activeLab === 'exp4' && <CourseExp4Psd />}
-        {activeLab === 'exp5' && <CourseExp5Radar />}
+        {activeLab === 'exp5' && (
+          <CourseExp5Investigation key={exp5Key} initialSubLab={exp5SubLab} />
+        )}
+        {activeLab === 'apps' && (
+          <CourseApplications onNavigate={(id, subLab) => handleSelectLab(id, subLab)} />
+        )}
         {activeLab === 'report' && <CourseReportLab />}
       </main>
 
