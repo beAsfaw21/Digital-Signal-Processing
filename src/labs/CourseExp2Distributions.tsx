@@ -210,7 +210,10 @@ export const CourseExp2Distributions: React.FC = () => {
                     type="button"
                     role="radio"
                     aria-checked={active}
-                    onClick={() => setSampleSize(n)}
+                    onClick={() => {
+                      setSampleSize(n);
+                      if (isAnim) anim.setMode('static');
+                    }}
                     className={`py-1.5 text-xs font-mono font-semibold rounded-md cursor-pointer transition-colors ${
                       active
                         ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
@@ -377,22 +380,22 @@ export const CourseExp2Distributions: React.FC = () => {
             <MetricTile
               label="Gaussian Sample Mean μ̂"
               value={activeGStats.mean.toFixed(4)}
-              sublabel={`Error: ${Math.abs(activeGStats.mean - gaussMean).toFixed(4)}`}
+              sublabel={`Error: ${Math.abs(activeGStats.mean - gaussMean).toFixed(4)}${isAnim ? ` · N=${activeN.toLocaleString()}` : ''}`}
             />
             <MetricTile
               label="Gaussian Unbiased Var s²"
               value={activeGStats.variance.toFixed(4)}
-              sublabel={`Error: ${Math.abs(activeGStats.variance - gaussVar).toFixed(4)}`}
+              sublabel={`Error: ${Math.abs(activeGStats.variance - gaussVar).toFixed(4)}${isAnim ? ` · N=${activeN.toLocaleString()}` : ''}`}
             />
             <MetricTile
               label="Uniform Sample Mean μ̂"
               value={activeUStats.mean.toFixed(4)}
-              sublabel={`Error: ${Math.abs(activeUStats.mean - uTheory.mean).toFixed(4)}`}
+              sublabel={`Error: ${Math.abs(activeUStats.mean - uTheory.mean).toFixed(4)}${isAnim ? ` · N=${activeN.toLocaleString()}` : ''}`}
             />
             <MetricTile
               label="Uniform Unbiased Var s²"
               value={activeUStats.variance.toFixed(4)}
-              sublabel={`Error: ${Math.abs(activeUStats.variance - uTheory.variance).toFixed(4)}`}
+              sublabel={`Error: ${Math.abs(activeUStats.variance - uTheory.variance).toFixed(4)}${isAnim ? ` · N=${activeN.toLocaleString()}` : ''}`}
             />
           </div>
 

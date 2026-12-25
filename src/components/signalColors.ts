@@ -17,7 +17,7 @@ export const SIGNAL_COLORS = {
   arMid: '#0F766E', // Deep teal — AR(1) moderate a = 0.5
   arHigh: '#7C3AED', // Purple — AR(1) strong a = 0.9
   whiteRef: '#2563EB', // Blue — white noise reference a = 0.0
-  theory: '#475569', // Slate dashed — theoretical curve
+  theory: '#64748B', // Slate-500 dashed — theoretical curve (readable on light & dark)
   histogram: '#2563EB', // Normalized histogram fill
   pdfCurve: '#DC2626', // Theoretical PDF overlay
 } as const;

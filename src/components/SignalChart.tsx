@@ -361,8 +361,13 @@ export const SignalChart: React.FC<SignalChartProps> = ({
 
   const hoverReadout = useMemo(() => {
     if (hoverX === null || dragState || series.length === 0) return null;
-    const primary = series.find((s) => s.x.length > 0);
+    let primary = series.find((s) => s.x.length > 0);
     if (!primary || !primary.x.length) return null;
+    for (const s of series) {
+      if (s.x.length > primary.x.length) {
+        primary = s;
+      }
+    }
 
     let bestIdx = 0;
     let bestDist = Infinity;
@@ -376,6 +381,13 @@ export const SignalChart: React.FC<SignalChartProps> = ({
     const snapX = primary.x[bestIdx];
     const items = series.map((s) => {
       if (!s.x.length) {
+        return { label: s.label, color: s.color, value: null as number | null };
+      }
+      const sMin = s.x[0];
+      const sMax = s.x[s.x.length - 1];
+      const avgStep = s.x.length > 1 ? Math.abs(sMax - sMin) / (s.x.length - 1) : 0;
+      const tol = Math.max(1e-9, avgStep * 0.6);
+      if (s.x.length < primary.x.length && (snapX < sMin - tol || snapX > sMax + tol)) {
         return { label: s.label, color: s.color, value: null as number | null };
       }
       let sIdx = bestIdx;
@@ -895,28 +907,27 @@ export const SignalChart: React.FC<SignalChartProps> = ({
         {/* Floating Tooltip */}
         {hoverReadout && (
           <div
-            className="pointer-events-none absolute top-2 z-10 rounded-md border border-slate-200 dark:border-slate-700 bg-white/95 dark:bg-slate-900/95 px-2.5 py-1.5 shadow-sm text-[11px] font-mono tabular-nums"
-            style={{
-              left:
-                hoverReadout.pxX > width * 0.65
-                  ? Math.max(padLeft + 4, hoverReadout.pxX - 170)
-                  : Math.min(width - 174, hoverReadout.pxX + 10),
-            }}
+            className="pointer-events-none absolute top-2 z-10 max-w-[calc(100%-16px)] rounded-md border border-slate-200 dark:border-slate-700 bg-white/95 dark:bg-slate-900/95 px-2.5 py-1.5 shadow-sm text-[11px] font-mono tabular-nums"
+            style={
+              hoverReadout.pxX > width * 0.6
+                ? { right: Math.max(8, width - hoverReadout.pxX + 12) }
+                : { left: Math.max(8, hoverReadout.pxX + 12) }
+            }
           >
-            <div className="text-slate-500 dark:text-slate-400 mb-0.5">
+            <div className="text-slate-500 dark:text-slate-400 mb-0.5 whitespace-nowrap">
               x = {hoverReadout.x.toFixed(Math.min(precision, 2))}
               {xUnit ? ` ${xUnit}` : ''}
             </div>
             {hoverReadout.items.map((item) => (
-              <div key={item.label} className="flex items-center justify-between gap-3">
-                <span className="flex items-center gap-1.5 text-slate-700 dark:text-slate-200 truncate max-w-[110px]">
+              <div key={item.label} className="flex items-center justify-between gap-4">
+                <span className="flex items-center gap-1.5 text-slate-700 dark:text-slate-200 truncate max-w-[180px]">
                   <span
                     className="inline-block w-2 h-2 rounded-full shrink-0"
                     style={{ backgroundColor: item.color }}
                   />
-                  {item.label}
+                  <span className="truncate">{item.label}</span>
                 </span>
-                <span className="font-semibold text-slate-900 dark:text-white">
+                <span className="font-semibold text-slate-900 dark:text-white whitespace-nowrap">
                   {item.value === null ? '—' : item.value.toFixed(precision)}
                   {yUnit && item.value !== null ? ` ${yUnit}` : ''}
                 </span>
